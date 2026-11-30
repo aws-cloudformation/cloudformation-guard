@@ -1,11 +1,11 @@
 #!/bin/sh
 # Holds install-guard.sh's rate-limit handling to the behavior it was written for.
 #
-# Why this exists: the installer job that already runs in CI passes an explicit version and points
-# GUARD_DOWNLOAD_BASE_URL at a locally built archive. That makes get_version return early, so
-# get_latest_release, github_api and backoff_seconds are never entered -- a regression in
-# `Retry-After` handling, in `X-RateLimit-Reset` handling, or in the retry ceiling would leave that
-# job green. Everything below drives the real entry point with no -v, so the lookup is taken.
+# Why this exists: the installer jobs that already run in CI resolve a live release, and the real
+# API only sends the responses the backoff exists for once its quota is already spent -- a
+# regression in `Retry-After` handling, in `X-RateLimit-Reset` handling, or in the retry ceiling
+# would leave those jobs green. Everything below drives the real entry point with no -v, so the
+# lookup is taken against responses a test controls.
 #
 # Why a stub rather than the real API: the code under test only runs on responses the API sends when
 # its quota is spent. A test cannot ask api.github.com for a 429, and one that waited for a real

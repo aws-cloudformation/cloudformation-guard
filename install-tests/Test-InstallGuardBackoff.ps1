@@ -1,10 +1,9 @@
 # Holds install-guard.ps1's rate-limit handling to the behavior it was written for.
 #
 # The PowerShell counterpart to test-install-guard-backoff.sh, and it exists for the same reason: the
-# installer job that already runs in CI passes -Version and points GUARD_DOWNLOAD_BASE_URL at a
-# locally built archive, so Get-GuardVersion returns before Invoke-GitHubApiWithBackoff and
-# Get-BackoffDelay are ever entered. A regression in Retry-After handling, in X-RateLimit-Reset
-# handling, or in the retry ceiling would leave that job green.
+# installer job that already runs in CI resolves a live release, and the real API only sends the
+# responses the backoff exists for once its quota is already spent. A regression in Retry-After
+# handling, in X-RateLimit-Reset handling, or in the retry ceiling would leave that job green.
 #
 # Everything below launches install-guard.ps1 with no -Version, so the lookup is taken, and points it
 # at a stub via GUARD_API_BASE_URL because the code under test only runs on responses the real API
@@ -20,11 +19,9 @@
 # it can assert on.
 #
 # The helpers below are snake_case, matching install-guard.ps1's own side-effecting helpers
-# (extract_tar, check_admin, update_path, download_file_to_path). That is also what keeps the
-# PSScriptAnalyzer gate clean: UseApprovedVerbs, UseSingularNouns and
-# UseShouldProcessForStateChangingFunctions are all always-enabled warnings that only inspect
-# hyphenated Verb-Noun names, and a test harness's internal helpers are not a cmdlet surface for
-# those conventions to be about.
+# (extract_tar, check_admin, update_path, download_file_to_path). A test harness's internal helpers
+# are not a cmdlet surface, so the hyphenated Verb-Noun naming conventions are not what these
+# names are about.
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -52,11 +49,13 @@ function pass {
     Write-Host "ok: $Message"
 }
 
-# `gh` is installed and authenticated on a GitHub runner, and Get-TagFromGhCli prefers it over the
-# REST API -- so without this the stub would never be contacted and every case below would pass
-# without testing anything. A shim that fails `auth status` puts the script on the REST path, which
-# is the path with the backoff in it. Prepended to PATH rather than removing the real gh, so the test
-# does not depend on how the runner installed it.
+# `gh` is installed and authenticated on a GitHub runner, and Get-TagFromGhCli would otherwise
+# answer before the stub was ever contacted, so every case below would pass without testing
+# anything. A second safeguard: run_installer always sets GUARD_API_BASE_URL, which already makes
+# the installer skip `gh` (a configured API origin is never bypassed). This shim fails
+# `auth status` and sits ahead of the real one on PATH, so the REST path is used even if that skip
+# were ever lost. Prepended rather than removing the real gh, so the test does not depend on how
+# the runner installed it.
 function disable_gh_cli {
     $binDir = Join-Path $script:Work 'bin'
     New-Item -ItemType Directory -Force -Path $binDir | Out-Null

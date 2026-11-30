@@ -15,22 +15,20 @@
 #                           setup -- GH_TOKEN is read because that is the variable `gh` itself
 #                           documents, so a caller who set it up for `gh` has already set it.
 #   GUARD_DOWNLOAD_BASE_URL overrides where release archives are fetched from. Defaults to the
-#                           GitHub releases URL. Set it to a file:// or https:// prefix to install
-#                           an archive built locally, which is how the install scripts are tested
-#                           against the code under review rather than against the last release, and
-#                           what makes an air-gapped install possible. A file:// prefix is read
-#                           directly with cp, so it needs neither curl nor wget. An http:// origin also works
-#                           but nothing here verifies a checksum or a signature, so whatever this
-#                           points at is installed as-is: over plaintext that is anyone on the
-#                           network path, not just the host you meant.
+#                           GitHub releases URL. Its reason to exist is testing: the download
+#                           retry cases need an archive served from somewhere a test controls,
+#                           so the backoff suite points this at an archive it staged itself. A
+#                           file:// prefix is read directly with cp. Nothing here verifies a
+#                           checksum or a signature, so whatever this points at is installed
+#                           as-is.
 #   GUARD_API_BASE_URL      overrides where the release tag is looked up. Defaults to the GitHub
 #                           REST API. Its reason to exist is the same as the variable above's:
 #                           the retry and backoff below run only for responses the real API sends
 #                           when its quota is already spent, which is not a state a test can ask
 #                           for, so the responses have to come from somewhere a test controls.
 #                           GITHUB_TOKEN is deliberately NOT sent when this points anywhere other
-#                           than api.github.com -- see api_token_for. A file:// value is read
-#                           directly, and setting this variable skips the `gh` lookup.
+#                           than api.github.com -- see api_token_for. Setting this variable skips
+#                           the `gh` lookup.
 
 # Total seconds we are willing to spend waiting across all retries. A primary rate limit can be up
 # to an hour from reset, and an installer that appears to hang for an hour is worse than one that
@@ -147,8 +145,8 @@ get_version() {
 
 # Resolve the latest release tag, preferring whichever mechanism needs the least from the caller.
 #
-# 1. `gh`, if installed and authenticated, and GUARD_API_BASE_URL is unset (a configured mirror is
-#    never bypassed). It reuses credentials the caller already has.
+# 1. `gh`, if installed and authenticated, and GUARD_API_BASE_URL is unset (a configured API
+#    origin is never bypassed). It reuses credentials the caller already has.
 # 2. The REST API with GITHUB_TOKEN, when one is in the environment.
 # 3. The REST API anonymously, which is the path subject to the 60/hour per-IP limit.
 get_latest_release() {
@@ -178,14 +176,6 @@ github_api() {
 	_attempt=1
 	_delay="$BASE_DELAY"
 	_waited=0
-
-	# A file:// origin is read directly, so it works without curl or wget.
-	case "$_url" in
-	file://*)
-		cat -- "${_url#file://}"
-		return $?
-		;;
-	esac
 
 	# Resolved before the wget branch so both transports authenticate.
 	_token=$(api_token_for "$_url")
@@ -271,7 +261,7 @@ github_api() {
 #
 # The host is checked rather than assumed. GUARD_API_BASE_URL can point this script's release lookup
 # at any origin, and a token that followed it there would be handed to whoever controls that origin
-# -- so the check is what keeps that variable a testing and mirroring convenience rather than a way
+# -- so the check is what keeps that variable a testing convenience rather than a way
 # to exfiltrate a credential. The same reasoning already kept the token away from the archive
 # download, which redirects to a separate storage host.
 #
@@ -441,6 +431,9 @@ download() {
 	_attempt=1
 	_delay="$BASE_DELAY"
 	_waited=0
+	# A file:// origin is read directly with cp. This arm exists for the backoff suite, which
+	# stages the archive its recovered lookups go on to install; see GUARD_DOWNLOAD_BASE_URL in
+	# the header.
 	case "$_url" in
 	file://*)
 		cp -- "${_url#file://}" "$_out"
