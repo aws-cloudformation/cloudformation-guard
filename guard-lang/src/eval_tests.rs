@@ -7545,11 +7545,21 @@ const THIRTY_AS_IN_A_LIST: &str = r#"
 /// `IN` is here because its status was already FAIL and its reason was not: it reported "not
 /// present", a claim nothing established. The message assertion is what makes those cells
 /// discriminate.
+///
+/// The nested spellings are a second site rather than a second case of the first. `[[/re/]]` puts a
+/// list in the denylist, which sends the clause through `contained_in`'s nested branch, and there
+/// the element-wise diff never sees the regex at all -- `compare_eq(String, List)` refuses before
+/// any pattern runs. The whole-list membership reading beside it is what raises, through
+/// `compare_eq(List, List)` recursing onto the inner pair, and the old `Vec::contains` decision
+/// swallowed that error inside `PartialEq`. Repairing `is_one_of` alone leaves
+/// `Size NOT IN [[/re/]]` claiming the value was absent.
 #[rstest::rstest]
 #[case::scalar_in(THIRTY_AS, "IN [/(?!x)((a+)+)b/]")]
 #[case::scalar_not_in(THIRTY_AS, "NOT IN [/(?!x)((a+)+)b/]")]
 #[case::list_in(THIRTY_AS_IN_A_LIST, "IN [/(?!x)((a+)+)b/]")]
 #[case::list_not_in(THIRTY_AS_IN_A_LIST, "NOT IN [/(?!x)((a+)+)b/]")]
+#[case::list_in_a_nested_list(THIRTY_AS_IN_A_LIST, "IN [[/(?!x)((a+)+)b/]]")]
+#[case::list_not_in_a_nested_list(THIRTY_AS_IN_A_LIST, "NOT IN [[/(?!x)((a+)+)b/]]")]
 fn a_denylist_refuses_a_value_it_could_not_evaluate_in_either_spelling(
     #[case] template: &str,
     #[case] rhs: &str,
@@ -7628,4 +7638,165 @@ fn a_range_in_a_list_denylist_denies_a_list_valued_property(
     );
 
     Ok(())
+}
+
+/// A list denylist holding a nested list denies only what it names, whatever order it is typed in.
+///
+/// The nested branch of `contained_in` used to be selected and decided by `rhsl[0]` alone:
+/// `Vec::contains` compared the whole left-hand list through `PartialEq` and every flat element
+/// beside the nested one stopped mattering. For a `Pair` of `[1, 2]`, `Pair NOT IN ["zzz", [1,2]]`
+/// failed on the element collision while `Pair NOT IN [[1,2], "zzz"]` passed -- one denylist, one
+/// value, and the order it was typed in deciding whether it admitted a value it verbatim contains.
+///
+/// `IN` over a list-valued left-hand side now means whole-list membership or a complete subset, and
+/// each right-hand element decides which reading it can answer. It is not `not(IN)` symmetric: a
+/// left-hand list only *partly* present is outside `IN` and inside `NOT IN`, so both polarities
+/// fail -- `Nest`, which is `[1, [9]]`, against a denylist of `[[9]]` is exactly that. Fail-closed
+/// on a partial collision is the safe direction: a denylist that cannot decide must not report
+/// compliance.
+///
+/// The `_whatever_its_depth` cells are why the subset reading does not require the matching
+/// right-hand element to be a non-list: with that requirement, `Nest IN [1, [9]]` and
+/// `Nest NOT IN [1, [9]]` would both fail, and neither polarity would admit a pair of operands
+/// where every element of the left is written out on the right.
+/// `in_elements_wrapped_one_deep_is_not_a_subset` is the control on the other side: dropping the
+/// requirement must not make `[1, 2]` a subset of `[[1], [2]]`.
+///
+/// The `empty` cells answer the same way whatever the denylist holds, because the alternative is
+/// not stable under adding a denylist entry: an empty left-hand list is vacuously a subset, so a
+/// branch split that kept it out of the subset reading only when the denylist holds a nested list
+/// would turn `Empty NOT IN [1, 2]` failing into `Empty NOT IN [1, 2, [9]]` passing -- adding an
+/// entry would stop a denylist denying a value it had already denied. Whether an empty collection
+/// should instead be a retrieval error that fails both polarities is a semantics change beyond this
+/// branch and is not decided here; these cells pin order-independence, not that convention.
+///
+/// `denied_by_one_flat_element` is the control that separates element-wise diffing from verdict
+/// negation: `Pair NOT IN [1, 3]` must FAIL because `1` is named, and flipping "the whole list is
+/// not a member" to a pass admits it.
+#[rstest::rstest]
+#[case::undenied_nested_pair("Pair", r#"NOT IN [[99,98]]"#, Status::PASS)]
+#[case::undenied_nested_singleton("Pair", r#"NOT IN [[7]]"#, Status::PASS)]
+#[case::undenied_nested_strings("Pair", r#"NOT IN [["a"],["b"]]"#, Status::PASS)]
+#[case::undenied_mixed_denylist("Pair", r#"NOT IN ["x", ["y"]]"#, Status::PASS)]
+#[case::undenied_strings_against_a_nested_pair("Strs", r#"NOT IN [[1,2]]"#, Status::PASS)]
+#[case::undenied_strings_against_a_mixed_denylist("Strs", r#"NOT IN ["x","y",[9]]"#, Status::PASS)]
+#[case::denied_by_whole_list_membership("Strs", r#"NOT IN [["a","b"]]"#, Status::FAIL)]
+#[case::denied_by_element_collision("Strs", r#"NOT IN ["a","b",[9]]"#, Status::FAIL)]
+#[case::in_nested_pair("Pair", r#"IN [[99,98]]"#, Status::FAIL)]
+#[case::in_nested_singleton("Pair", r#"IN [[7]]"#, Status::FAIL)]
+#[case::in_nested_strings("Pair", r#"IN [["a"],["b"]]"#, Status::FAIL)]
+#[case::in_mixed_denylist("Pair", r#"IN ["x", ["y"]]"#, Status::FAIL)]
+#[case::in_strings_against_a_nested_pair("Strs", r#"IN [[1,2]]"#, Status::FAIL)]
+#[case::in_strings_against_a_mixed_denylist("Strs", r#"IN ["x","y",[9]]"#, Status::FAIL)]
+#[case::in_by_whole_list_membership("Strs", r#"IN [["a","b"]]"#, Status::PASS)]
+#[case::in_by_flat_subset_beside_a_nested_element("Strs", r#"IN ["a","b",[9]]"#, Status::PASS)]
+#[case::denied_by_one_flat_element("Pair", r#"NOT IN [1, 3]"#, Status::FAIL)]
+#[case::undenied_by_a_disjoint_flat_list("Pair", r#"NOT IN [3, 4]"#, Status::PASS)]
+#[case::denied_by_every_flat_element("Pair", r#"NOT IN [1, 2]"#, Status::FAIL)]
+#[case::in_one_flat_element("Pair", r#"IN [1, 3]"#, Status::FAIL)]
+#[case::in_a_disjoint_flat_list("Pair", r#"IN [3, 4]"#, Status::FAIL)]
+#[case::in_every_flat_element("Pair", r#"IN [1, 2]"#, Status::PASS)]
+#[case::in_flat_subset_survives_a_nested_neighbour("Pair", r#"IN [1, 2, [9]]"#, Status::PASS)]
+#[case::denied_by_flat_subset_beside_a_nested_neighbour(
+    "Pair",
+    r#"NOT IN [1, 2, [9]]"#,
+    Status::FAIL
+)]
+#[case::in_elements_wrapped_one_deep_is_not_a_subset("Pair", r#"IN [[1],[2]]"#, Status::FAIL)]
+#[case::undenied_by_elements_wrapped_one_deep("Pair", r#"NOT IN [[1],[2]]"#, Status::PASS)]
+#[case::in_partly_nested_left_is_not_a_subset("Nest", r#"IN [[9]]"#, Status::FAIL)]
+#[case::denied_by_a_nested_element_collision("Nest", r#"NOT IN [[9]]"#, Status::FAIL)]
+#[case::in_a_nested_element_is_a_member("Deep", r#"IN [["a"]]"#, Status::PASS)]
+#[case::denied_by_a_nested_element_that_is_named("Deep", r#"NOT IN [["a"]]"#, Status::FAIL)]
+#[case::in_every_element_found_whatever_its_depth("Nest", r#"IN [1, [9]]"#, Status::PASS)]
+#[case::denied_by_every_element_whatever_its_depth("Nest", r#"NOT IN [1, [9]]"#, Status::FAIL)]
+#[case::in_empty_over_a_flat_list("Empty", r#"IN [1,2,3]"#, Status::PASS)]
+#[case::in_empty_over_a_nested_list("Empty", r#"IN [[9]]"#, Status::PASS)]
+#[case::in_empty_over_a_mixed_denylist("Empty", r#"IN [1, 2, [9]]"#, Status::PASS)]
+#[case::denied_empty_over_a_flat_list("Empty", r#"NOT IN [1,2,3]"#, Status::FAIL)]
+#[case::denied_empty_over_a_nested_list("Empty", r#"NOT IN [[9]]"#, Status::FAIL)]
+#[case::denied_empty_over_a_mixed_denylist("Empty", r#"NOT IN [1, 2, [9]]"#, Status::FAIL)]
+fn a_list_denylist_holding_a_nested_list_denies_only_what_it_names(
+    #[case] property: &str,
+    #[case] comparison: &str,
+    #[case] expected: Status,
+) -> Result<()> {
+    const INPUT: &str = r#"
+    {
+        Pair: [1, 2],
+        Strs: ["a", "b"],
+        Nest: [1, [9]],
+        Deep: [["a"]],
+        Empty: []
+    }
+    "#;
+
+    let rules = format!("rule membership {{ {property} {comparison} }}");
+
+    assert_eq!(
+        expected,
+        rule_status_in(&rules, INPUT, "membership")?,
+        "clause: {} {}",
+        property,
+        comparison
+    );
+
+    Ok(())
+}
+
+/// Runs one clause and returns the rule's status together with the deprecation notices recorded.
+fn status_and_deprecations(clause: &str, input: &str) -> Result<(Status, Vec<String>)> {
+    let rules = format!("rule r {{\n  {clause}\n}}");
+    let rules_file = RulesFile::try_from(rules.as_str())?;
+    let value = PathAwareValue::try_from(input)?;
+    let mut root = root_scope(&rules_file, Rc::new(value));
+    let status = eval_rules_file(&rules_file, &mut root, None)?;
+    let notices = root.deprecations().cloned().collect();
+    Ok((status, notices))
+}
+
+/// The incomparable-membership notice explains a pass, so a clause that FAILED must not emit it.
+///
+/// `binary_operation` records the notice before the comparison runs, because afterwards the
+/// not-flag has folded "no element matched" into a success. The walk deciding "nothing here is
+/// comparable" read `compare_eq`'s error without asking which one: `NotComparable` means the clause
+/// passes unexamined, which is what the notice warns about, while `RegexError` fails the clause
+/// with the regex's own reason. A notice saying the clause "passed because the value could not be
+/// compared" beside an exit code naming the regex claims a verdict that never happened.
+///
+/// The control is the genuinely incomparable operand, which still owes the notice: that clause
+/// still passes while comparing nothing, and silencing it would un-announce the fail-closed change
+/// the notice exists to announce. All three regex spellings are here because the notice walk meets
+/// the pattern at three depths: bare, flattened out of the list literal, and inside a nested list
+/// where only `compare_eq`'s list recursion can reach it.
+#[rstest::rstest]
+#[case::bare_regex(THIRTY_AS, "NOT IN /(?!x)((a+)+)b/", Status::FAIL, false)]
+#[case::regex_in_a_list(THIRTY_AS, "NOT IN [/(?!x)((a+)+)b/]", Status::FAIL, false)]
+#[case::regex_in_a_nested_list(
+    THIRTY_AS_IN_A_LIST,
+    "NOT IN [[/(?!x)((a+)+)b/]]",
+    Status::FAIL,
+    false
+)]
+#[case::incomparable_control(THIRTY_AS, "NOT IN [5]", Status::PASS, true)]
+fn a_failed_regex_membership_does_not_claim_it_passed(
+    #[case] template: &str,
+    #[case] rhs: &str,
+    #[case] expected: Status,
+    #[case] notice_expected: bool,
+) {
+    let clause = format!("Resources.*[ Type == 'AWS::EC2::Volume' ].Properties.Size {rhs}");
+    let (status, notices) = status_and_deprecations(clause.as_str(), template).unwrap();
+
+    assert_eq!(expected, status, "clause: {}", clause);
+
+    let notice_recorded = notices
+        .iter()
+        .any(|n| n.contains("could not be compared with any element"));
+    assert_eq!(
+        notice_expected, notice_recorded,
+        "`{}`: the notice explains a pass, so it must be recorded exactly when the clause passed \
+         on an incomparable operand and never when the regex failed it; recorded {:?}",
+        clause, notices
+    );
 }
