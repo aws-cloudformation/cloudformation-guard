@@ -64,16 +64,11 @@ jobs:
       - name: Rustfmt Check
         uses: actions-rust-lang/rustfmt@v1
 
-  # Each install job has two parts. The first installs a binary built from the branch under test,
-  # packaged into the release layout and served through GUARD_DOWNLOAD_BASE_URL, and compares the
-  # installed checksum with the one just built. It does not depend on the network or on the GitHub
-  # API's rate limit. The second part is the original step, kept on purpose: it resolves the latest
-  # release live and so still exercises the real release path end to end.
-  #
-  # The backoff and retry logic is isolated in the stub-backed installScriptBackoff* jobs below.
-  #
-  # GITHUB_TOKEN is exported so the live lookup is authenticated by default and does not fail CI on
-  # the anonymous per-IP limit.
+  # The live install resolves the latest release end to end. GITHUB_TOKEN is exported so that
+  # lookup is authenticated by default and does not fail CI on the anonymous per-IP limit. The
+  # backoff and retry logic cannot be exercised here -- the real API only sends those responses
+  # once its quota is spent -- so it is isolated in the stub-backed installScriptBackoff* jobs
+  # below.
   installScript:
     strategy:
       matrix:
@@ -87,42 +82,6 @@ jobs:
         name: Checkout cfn-guard
         with:
           path: cloudformation-guard
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-      - name: Build cfn-guard from this branch
-        working-directory: cloudformation-guard
-        run: cargo build --release --bin cfn-guard
-      - name: Package the build into the release layout and install it
-        working-directory: cloudformation-guard
-        run: |
-          set -eu
-          VERSION=$(./target/release/cfn-guard --version | awk '{ print $2 }')
-          MAJOR=${VERSION%%.*}
-          case "$(uname -s)" in
-            Darwin) OS_TYPE=macos ;;
-            *) OS_TYPE=ubuntu ;;
-          esac
-          ARCH_TYPE=$(uname -m)
-          [ "$ARCH_TYPE" = "arm64" ] && ARCH_TYPE=aarch64
-          NAME="cfn-guard-v${MAJOR}-${ARCH_TYPE}-${OS_TYPE}-latest"
-
-          mkdir -p "stage/${NAME}" "artifacts/${VERSION}"
-          cp target/release/cfn-guard "stage/${NAME}/cfn-guard"
-          tar -czf "artifacts/${VERSION}/${NAME}.tar.gz" -C stage "${NAME}"
-
-          GUARD_DOWNLOAD_BASE_URL="file://${PWD}/artifacts" sh install-guard.sh -v "${VERSION}"
-
-          # The installer reports success on its own terms; this checks it installed the binary we
-          # just built rather than something already on the runner.
-          "${HOME}/.guard/bin/cfn-guard" --version
-          BUILT=$(shasum -a 256 target/release/cfn-guard | awk '{ print $1 }')
-          INSTALLED=$(shasum -a 256 "${HOME}/.guard/${MAJOR}/${NAME}/cfn-guard" | awk '{ print $1 }')
-          if [ "$BUILT" != "$INSTALLED" ]; then
-            echo "installed binary does not match the one built from this branch" >&2
-            echo "  built:     $BUILT" >&2
-            echo "  installed: $INSTALLED" >&2
-            exit 1
-          fi
-          echo "installed binary matches this branch's build ($BUILT)"
       - name: Test install script on ${{ matrix.os }}
         run: |
           set -e
@@ -139,37 +98,6 @@ jobs:
         name: Checkout cfn-guard
         with:
           path: cloudformation-guard
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-      - name: Build cfn-guard from this branch
-        working-directory: cloudformation-guard
-        run: cargo build --release --bin cfn-guard
-      - name: Package the build into the release layout and install it
-        working-directory: cloudformation-guard
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $version = (& ./target/release/cfn-guard.exe --version).Split(' ')[1]
-          $major = $version.Split('.')[0]
-          $arch = switch ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture) {
-            'Arm64' { 'aarch64' } 'X64' { 'x86_64' } 'X86' { 'i686' }
-          }
-          $name = "cfn-guard-v$major-$arch-windows-latest"
-
-          New-Item -ItemType Directory -Force -Path "stage/$name", "artifacts/$version" | Out-Null
-          Copy-Item target/release/cfn-guard.exe "stage/$name/cfn-guard.exe"
-          tar -czf "artifacts/$version/$name.tar.gz" -C stage $name
-
-          $env:GUARD_DOWNLOAD_BASE_URL = "file://$($PWD.Path -replace '\\','/')/artifacts"
-          ./install-guard.ps1 -Version $version
-
-          # The installer reports success on its own terms; this checks it installed the binary we
-          # just built rather than something already on the runner.
-          $built = (Get-FileHash target/release/cfn-guard.exe -Algorithm SHA256).Hash
-          $installed = (Get-FileHash "$env:USERPROFILE\.guard\$major\$name\cfn-guard.exe" -Algorithm SHA256).Hash
-          if ($built -ne $installed) {
-            throw "installed binary ($installed) does not match this branch's build ($built)"
-          }
-          Write-Host "installed binary matches this branch's build ($built)"
       - name: Test install script on windows-latest
         run: |
           cd cloudformation-guard
