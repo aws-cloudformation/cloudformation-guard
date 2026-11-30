@@ -659,6 +659,56 @@ function test_a_redirect_is_not_followed {
     finally { stop_stub $stub }
 }
 
+# -------------------------------------------------------------------------------------------------
+# A configured API origin is never bypassed by gh.
+#
+# install-guard.sh has gated its gh lookup on GUARD_API_BASE_URL being unset for as long as the
+# variable has existed; Get-GuardVersion used to call Get-TagFromGhCli first, so on a host with an
+# authenticated gh the configured origin was never consulted. This shim answers `auth status` with
+# success and names a tag no archive is staged for -- before the fix the stub saw no request and
+# the install chased the shim's tag; with it, the stub answers the lookup and the staged archive
+# installs.
+# -------------------------------------------------------------------------------------------------
+function test_a_configured_api_origin_is_not_bypassed_by_gh {
+    $binDir = Join-Path $script:Work 'bin-gh-authed'
+    New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+    $lines = @('@echo off', 'if "%1"=="auth" exit /b 0', 'echo 9.9.9-gh')
+    Set-Content -Path (Join-Path $binDir 'gh.cmd') -Value ($lines -join "`r`n") -Encoding ASCII
+    $savedPath = $env:PATH
+    $env:PATH = "$binDir$([System.IO.Path]::PathSeparator)$env:PATH"
+    $stub = start_stub 'succeed-after-one-429'
+    try {
+        $run = run_installer $stub
+        $requests = @(stub_requests $stub)
+        $output = "$($run.Stdout)`n$($run.Stderr)"
+
+        if ($requests.Count -lt 1) {
+            fail 'gh-bypass: the stub saw no request, so gh preempted the configured API origin'
+        }
+        else {
+            pass "gh-bypass: the configured origin was consulted ($($requests.Count) request(s))"
+        }
+
+        if ($output -match '9\.9\.9-gh') {
+            fail "gh-bypass: the gh tag was used despite GUARD_API_BASE_URL being set; output:`n$output"
+        }
+        else {
+            pass 'gh-bypass: the gh tag was not used'
+        }
+
+        if ($run.ExitCode -ne 0) {
+            fail "gh-bypass: expected a successful install from the stub tag, got exit $($run.ExitCode); output:`n$output"
+        }
+        else {
+            pass 'gh-bypass: installed the stub release'
+        }
+    }
+    finally {
+        stop_stub $stub
+        $env:PATH = $savedPath
+    }
+}
+
 try {
     disable_gh_cli
     stage_archive -Version $script:StubTag
@@ -670,6 +720,7 @@ try {
     test_archive_404_fails_fast
     test_exhaustion_is_bounded_and_explained
     test_single_429_is_survived
+    test_a_configured_api_origin_is_not_bypassed_by_gh
     test_an_unusable_reset_header_still_explains_itself
     test_a_redirect_is_not_followed
 }

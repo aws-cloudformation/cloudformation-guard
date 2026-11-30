@@ -14,20 +14,19 @@
 #                           GH_TOKEN is read because that is the variable `gh` itself documents, so
 #                           a caller who set it up for `gh` has already set it.
 #   GUARD_DOWNLOAD_BASE_URL overrides where release archives are fetched from. Defaults to the
-#                           GitHub releases URL. Set it to a file:// or https:// prefix to install
-#                           an archive built locally, which is how this script is tested against
-#                           the code under review rather than against the last release, and what
-#                           makes an air-gapped install possible. An http:// origin also works but
-#                           nothing here verifies a checksum or a signature, so whatever this
-#                           points at is installed as-is: over plaintext that is anyone on the
-#                           network path, not just the host you meant.
+#                           GitHub releases URL. Its reason to exist is testing: the download
+#                           retry cases need an archive served from somewhere a test controls,
+#                           so the backoff suite points this at an archive it staged itself.
+#                           Nothing here verifies a checksum or a signature, so whatever this
+#                           points at is installed as-is.
 #   GUARD_API_BASE_URL      overrides where the release tag is looked up. Defaults to the GitHub
 #                           REST API. Its reason to exist is the same as the variable above's: the
 #                           retry and backoff below run only for responses the real API sends when
 #                           its quota is already spent, which is not a state a test can ask for, so
 #                           the responses have to come from somewhere a test controls. The token is
 #                           deliberately NOT sent when this points anywhere other than
-#                           api.github.com -- see Get-ApiTokenFor.
+#                           api.github.com -- see Get-ApiTokenFor. Setting this variable skips the
+#                           `gh` lookup.
 param(
   [string]$Version
 )
@@ -109,8 +108,9 @@ function Get-ArchType {
 # caller.
 #
 # 1. An explicit -Version, which skips the API and so cannot be rate limited.
-# 2. `gh`, if installed and authenticated. It reuses credentials the caller already has, so it is
-#    both authenticated and free of any setup on our part.
+# 2. `gh`, if installed and authenticated, and GUARD_API_BASE_URL is unset (a configured API
+#    origin is never bypassed, matching install-guard.sh). It reuses credentials the caller
+#    already has, so it is both authenticated and free of any setup on our part.
 # 3. The REST API, authenticated when GITHUB_TOKEN is present and anonymous otherwise. The
 #    anonymous path is the one subject to the 60/hour per-IP limit.
 function Get-GuardVersion {
@@ -123,7 +123,7 @@ function Get-GuardVersion {
 
   Write-Host "Getting the latest release version online"
 
-  $tag = Get-TagFromGhCli
+  $tag = if ($env:GUARD_API_BASE_URL) { $null } else { Get-TagFromGhCli }
   if (-not $tag) {
     $latestRelease = Invoke-GitHubApiWithBackoff -Uri "$script:GitHubApi/releases/latest"
     $tag = $latestRelease.tag_name
@@ -237,7 +237,7 @@ function Invoke-GitHubApiWithBackoff {
 #
 # The host is checked rather than assumed. GUARD_API_BASE_URL can point this script's release lookup
 # at any origin, and a token that followed it there would be handed to whoever controls that origin
-# -- so the check is what keeps that variable a testing and mirroring convenience rather than a way
+# -- so the check is what keeps that variable a testing convenience rather than a way
 # to exfiltrate a credential. The same reasoning already kept the token away from the archive
 # download, which redirects to a separate storage host.
 #
