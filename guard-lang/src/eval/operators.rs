@@ -363,19 +363,77 @@ fn contained_in(lhs_value: Rc<PathAwareValue>, rhs_value: Rc<PathAwareValue>) ->
     match &*lhs_value {
         PathAwareValue::List((_, lhsl)) => match &*rhs_value {
             PathAwareValue::List((_, rhsl)) => {
-                if !rhsl.is_empty() && rhsl[0].is_list() {
-                    if rhsl.contains(&*lhs_value) {
-                        ValueEvalResult::ComparisonResult(ComparisonResult::Success(
+                if rhsl.iter().any(|elem| elem.is_list()) {
+                    // A right-hand list holding a list used to be decided by `rhsl[0]` alone:
+                    // `Vec::contains` compared the whole left-hand list through `PartialEq`, which
+                    // has no range-membership arm and reads an unevaluatable regex as "not equal",
+                    // and every flat element beside the nested one stopped mattering. One denylist,
+                    // one value, and the order it was typed in deciding the answer: for a `Pair` of
+                    // `[1, 2]`, `Pair NOT IN ["zzz", [1, 2]]` took the branch below and failed on
+                    // the element collision, while `Pair NOT IN [[1, 2], "zzz"]` took this one and
+                    // passed -- a denylist admitting a value it verbatim contains because of the
+                    // order it was typed in.
+                    //
+                    // Two readings instead, and each right-hand element decides which one it can
+                    // answer. Membership -- the whole left-hand list is one of these elements -- is
+                    // what `Pair IN [[1, 2], [3, 4]]` means, and only a nested element can satisfy
+                    // it. Subset -- every left-hand element is one of these -- is what
+                    // `Actions IN ["s3:Get", "s3:Put"]` means. Both ask `is_one_of`, so a range or
+                    // a regex nested in the denylist reaches `compare_eq`, which knows about them.
+                    // `compare_eq` recurses through a pair of lists element by element, so the
+                    // membership reading is also the only route that can report a regex inside a
+                    // nested element -- the element-wise pass refuses `(String, List)` before any
+                    // pattern runs. Swallowed here, `Size NOT IN [[/re/]]` exits 0 while the
+                    // unnested spelling exits 19.
+                    //
+                    // The subset reading asks nothing about the depth of the element that matches:
+                    // requiring a non-list match would, for a `Nest` of `[1, [9]]`, fail
+                    // `Nest IN [1, [9]]` and `Nest NOT IN [1, [9]]` both. Without the requirement,
+                    // "every element matched" and "the element-wise diff is empty" are the same
+                    // statement, so a failure always carries the elements that caused it -- which
+                    // is what the negation wrapper reads to decide what collides with a denylist.
+                    //
+                    // An empty left-hand list satisfies the subset reading vacuously, here as in
+                    // the all-flat branch below. Keeping it out with an `is_empty` guard would make
+                    // the answer turn on whether the denylist holds a list at all, so adding an
+                    // entry could flip a failing `NOT IN` to a pass: `Empty NOT IN [1, 2, 3]`
+                    // failing while `Empty NOT IN [1, 2, 3, [9]]` passes. A denylist has to stay
+                    // monotone -- adding an entry never admits a value it already denied.
+                    let (diff, mut unanswerable) = elements_not_matched(lhsl, rhsl);
+                    let flat_subset = diff.is_empty();
+
+                    // The membership reading, skipped when the subset one already decided, so the
+                    // whole-list comparison runs only on inputs that need it. An element-wise
+                    // reason outranks this one, which `is_none()` preserves: `unanswerable` arrives
+                    // populated from `elements_not_matched` when an ELEMENT could not be decided,
+                    // and that is the reason a reader of the failure wants first.
+                    let mut whole_list_member = false;
+                    if !flat_subset {
+                        match is_one_of(&lhs_value, rhsl) {
+                            Membership::Matched => whole_list_member = true,
+                            Membership::NoMatch => {}
+                            Membership::Unanswerable(unanswered) => {
+                                if unanswerable.is_none() {
+                                    unanswerable = Some(unanswered);
+                                }
+                            }
+                        }
+                    }
+
+                    // Either reading matching outranks a recorded reason: the verdict then did not
+                    // rest on the comparison that failed.
+                    match (flat_subset || whole_list_member, unanswerable) {
+                        (true, _) => ValueEvalResult::ComparisonResult(ComparisonResult::Success(
                             Compare::ListIn(ListIn::new(vec![], lhs_value, rhs_value)),
-                        ))
-                    } else {
-                        ValueEvalResult::ComparisonResult(ComparisonResult::Fail(Compare::ListIn(
-                            ListIn::new(
-                                vec![Rc::clone(&lhs_value)],
-                                Rc::clone(&lhs_value),
-                                Rc::clone(&rhs_value),
-                            ),
-                        )))
+                        )),
+
+                        (false, Some(reason)) => {
+                            not_comparable_because(lhs_value, rhs_value, reason)
+                        }
+
+                        (false, None) => ValueEvalResult::ComparisonResult(ComparisonResult::Fail(
+                            Compare::ListIn(ListIn::new(diff, lhs_value, rhs_value)),
+                        )),
                     }
                 } else {
                     // Each element goes through the same walk the scalar arm uses, so a range or a
