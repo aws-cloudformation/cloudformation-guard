@@ -241,6 +241,10 @@ fn empty_reference_message(negated: bool) -> String {
 ///
 /// Returns `None` the moment one pair is comparable, so a mixed list that contains anything of the
 /// right kind is left alone -- that case decides on the comparable element and is not changing.
+///
+/// A pair whose regex could not be evaluated also returns `None`. The membership walk promotes
+/// `RegexError`, so such a clause FAILS with the regex's own reason rather than passing unexamined,
+/// and the notice -- which explains a pass -- would claim a verdict the clause never reached.
 fn incomparable_membership(
     lhs: &[QueryResult],
     rhs: &[QueryResult],
@@ -273,8 +277,13 @@ fn incomparable_membership(
     }
     for value in &lhs_values {
         for element in &elements {
-            if compare_eq(value, element).is_ok() {
-                return None;
+            match compare_eq(value, element) {
+                Ok(_) => return None,
+                // An unevaluatable regex fails the clause with its own reason, so the clause did
+                // not pass and the notice would be false. Every other error is the incomparability
+                // the notice exists to announce.
+                Err(crate::Error::RegexError(_)) => return None,
+                Err(_) => {}
             }
         }
     }
