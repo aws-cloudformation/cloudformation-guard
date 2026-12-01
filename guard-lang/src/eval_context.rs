@@ -520,9 +520,9 @@ fn classify_var_map_filter<'value, 'loc: 'value>(
         // both of those are refused. With no passing scalar the readings stop conflicting: the
         // map passing is the one-object shape, and neither passing is the population shape with
         // an incidental scalar, which keeps the walk.
-        let a_scalar_passes = scalar_values.iter().any(|v| {
-            predicate_quiet_passes(conjunctions, Rc::new((*v).clone()), resolver)
-        });
+        let a_scalar_passes = scalar_values
+            .iter()
+            .any(|v| predicate_quiet_passes(conjunctions, Rc::new((*v).clone()), resolver));
         let map_passes = predicate_quiet_passes(conjunctions, Rc::clone(current), resolver);
         return match (a_scalar_passes, map_passes) {
             (true, _) => VarMapFilterReading::Refused,
@@ -541,8 +541,7 @@ fn classify_var_map_filter<'value, 'loc: 'value>(
     // selection then belongs to the map the author bound. This reading depends on the member
     // count by design, outside the section aliases above; the trade-off is documented where the
     // change is described.
-    if map.values.len() == 1 && predicate_quiet_passes(conjunctions, Rc::clone(current), resolver)
-    {
+    if map.values.len() == 1 && predicate_quiet_passes(conjunctions, Rc::clone(current), resolver) {
         return VarMapFilterReading::OneObject;
     }
 
