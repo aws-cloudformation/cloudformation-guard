@@ -320,6 +320,235 @@ fn check_and_delegate<'value, 'loc: 'value>(
     }
 }
 
+/// How a filter applied through a `%variable` to ONE bound map is read.
+///
+/// `%v[ f ]` used to walk the map's entries unconditionally -- the literal `K[ f ]` reading --
+/// while the authored `%v[*][ f ]` tested the map itself, so one filter read differently by
+/// spelling alone: a rule gating on `%v[ <key> exists ]` over one bound map selected nothing and
+/// reported SKIP at exit 0 where the wildcard spelling reported the verdict. The classification
+/// below reads a bound map by the wildcard spelling's verdicts. The walk stays where walking is
+/// what the spelling means: a binding of a top-level template section (the population idiom,
+/// `let r = Resources` then `%r[ ... ]`) and a map of members none of the shape rules claim.
+enum VarMapFilterReading {
+    /// Test the predicate on the map itself, exactly as `[*][ f ]` does.
+    OneObject,
+    /// Walk the entries, exactly as the literal `K[ f ]` does.
+    Walk,
+    /// Neither reading is answered: walking would select a scalar the author never chose under a
+    /// predicate that holds by absence, while the map read as one value passes the same
+    /// predicate, so either answer silently blesses a value a denylist was written to refuse.
+    Refused,
+}
+
+/// The CloudFormation top-level sections whose binding is the population alias: filtering
+/// through `let r = Resources` enumerates the section's members, so the one-object readings do
+/// not apply there, whatever the member count. The question is read from the bound value's own
+/// path rather than from the variable's defining query, so a chain of aliases resolves the same
+/// way and no new resolver surface is needed.
+const TOP_LEVEL_SECTIONS: [&str; 7] = [
+    "/Resources",
+    "/Parameters",
+    "/Mappings",
+    "/Conditions",
+    "/Outputs",
+    "/Metadata",
+    "/Rules",
+];
+
+fn is_top_level_section_alias(value: &PathAwareValue) -> bool {
+    let path = &value.self_path().0;
+    TOP_LEVEL_SECTIONS.iter().any(|s| path.as_str() == *s)
+}
+
+/// The first key each access query of the filter names: the keys the shape rules compare the
+/// map's entries and own keys against. Only plain clauses contribute (a block or named-rule arm
+/// names no leading key here, and a query rooted at a variable names none). A leading `this` is
+/// skipped, so `this.Auth exists` names the same key as `Auth exists`.
+fn predicate_first_keys<'c>(conjunctions: &'c Conjunctions<GuardClause<'_>>) -> Vec<&'c str> {
+    let mut keys = Vec::new();
+    for disjunctions in conjunctions {
+        for clause in disjunctions {
+            let query = match clause {
+                GuardClause::Clause(gac) => &gac.access_clause.query.query,
+                GuardClause::BlockClause(bc) => &bc.query.query,
+                _ => continue,
+            };
+            let first = match query.first() {
+                Some(QueryPart::This) => query.get(1),
+                other => other,
+            };
+            if let Some(QueryPart::Key(name)) = first {
+                if !name.starts_with('%') {
+                    keys.push(name.as_str());
+                }
+            }
+        }
+    }
+    keys
+}
+
+/// Key comparison for the classification. The evaluator retries a missing key in other letter
+/// cases (the converter table below), so the classification compares case-insensitively as an
+/// approximation of that retry: close enough that a predicate spelled in another case classifies
+/// the same map the same way.
+fn names_key(predicate_keys: &[&str], key: &str) -> bool {
+    predicate_keys.iter().any(|p| p.eq_ignore_ascii_case(key))
+}
+
+/// A probe scope for the classification: evaluates the filter's predicate against a candidate
+/// value with this evaluation's own records, deprecation lines and capture keys dropped.
+/// Variable and rule resolution delegate to the parent, the same reads the real evaluation
+/// makes; a named rule or a variable the parent has not resolved yet is therefore evaluated and
+/// recorded once on the parent during the probe, where its own records normally live, and later
+/// reads come from the parent's cache. The probe costs up to one predicate evaluation per scalar
+/// entry plus one for the map.
+struct QuietScope<'value, 'eval, 'loc: 'value> {
+    root: Rc<PathAwareValue>,
+    parent: &'eval mut dyn EvalContext<'value, 'loc>,
+}
+
+impl<'value, 'loc: 'value, 'eval> EvalContext<'value, 'loc> for QuietScope<'value, 'eval, 'loc> {
+    fn record_deprecation(&mut self, _notice: String) {}
+
+    fn query(&mut self, query: &'value [QueryPart<'loc>]) -> Result<Vec<QueryResult>> {
+        query_retrieval(0, query, self.root(), self)
+    }
+
+    fn find_parameterized_rule(
+        &mut self,
+        rule_name: &str,
+    ) -> Result<&'value ParameterizedRule<'loc>> {
+        self.parent.find_parameterized_rule(rule_name)
+    }
+
+    fn root(&mut self) -> Rc<PathAwareValue> {
+        Rc::clone(&self.root)
+    }
+
+    fn rule_status(
+        &mut self,
+        rule_name: &'value str,
+        role: super::eval::ClauseRole,
+    ) -> Result<Status> {
+        self.parent.rule_status(rule_name, role)
+    }
+
+    fn resolve_variable(&mut self, variable_name: &'value str) -> Result<Vec<QueryResult>> {
+        self.parent.resolve_variable(variable_name)
+    }
+
+    fn add_variable_capture_key(
+        &mut self,
+        _variable_name: &'value str,
+        _key: Rc<PathAwareValue>,
+    ) -> Result<()> {
+        Ok(())
+    }
+}
+
+impl<'value, 'eval, 'loc: 'value> RecordTracer<'value> for QuietScope<'value, 'eval, 'loc> {
+    fn start_record(&mut self, _context: &str) -> Result<()> {
+        Ok(())
+    }
+
+    fn end_record(&mut self, _context: &str, _record: RecordType<'value>) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Whether the filter's predicate passes on `candidate` read as one value, asked quietly. An
+/// error counts as not passing: the classification then leaves the reading to the arm that will
+/// surface the error for real.
+fn predicate_quiet_passes<'value, 'loc: 'value>(
+    conjunctions: &'value Conjunctions<GuardClause<'loc>>,
+    candidate: Rc<PathAwareValue>,
+    resolver: &mut dyn EvalContext<'value, 'loc>,
+) -> bool {
+    let mut quiet = QuietScope {
+        root: candidate,
+        parent: resolver,
+    };
+    matches!(
+        super::eval::eval_conjunction_clauses(conjunctions, &mut quiet, |gc, r| {
+            super::eval::eval_guard_clause(gc, r, super::eval::ClauseRole::Gate)
+        }),
+        Ok(Status::PASS)
+    )
+}
+
+/// The classification table for a filter reached through a variable over one bound map. Each arm
+/// cites the verdict it reproduces: the wildcard spelling's on the same document.
+fn classify_var_map_filter<'value, 'loc: 'value>(
+    current: &Rc<PathAwareValue>,
+    map: &MapValue,
+    conjunctions: &'value Conjunctions<GuardClause<'loc>>,
+    resolver: &mut dyn EvalContext<'value, 'loc>,
+) -> VarMapFilterReading {
+    if is_top_level_section_alias(current) {
+        return VarMapFilterReading::Walk;
+    }
+
+    let predicate_keys = predicate_first_keys(conjunctions);
+    let scalar_values: Vec<&PathAwareValue> = map
+        .values
+        .values()
+        .filter(|v| {
+            !matches!(
+                v,
+                PathAwareValue::Map(_) | PathAwareValue::List(_) | PathAwareValue::Null(_)
+            )
+        })
+        .collect();
+    let member_holds_predicate_key = map.values.values().any(|v| match v {
+        PathAwareValue::Map((_, inner)) => {
+            inner.values.keys().any(|k| names_key(&predicate_keys, k))
+        }
+        _ => false,
+    });
+
+    if !scalar_values.is_empty() {
+        if !member_holds_predicate_key {
+            // A map with a non-null scalar entry whose keys the predicate does not name as
+            // member keys is the one-object shape: the scalar says this is one configuration
+            // object, not a population.
+            return VarMapFilterReading::OneObject;
+        }
+        // The mixed map: a scalar beside a member that holds a predicate key. The two probes
+        // say which reading can answer. A passing scalar means the walk would select a scalar
+        // entry under this predicate, and neither "the map also passes" (the silent pass) nor
+        // "the map selects nothing" (a deny check flipping from FAIL to PASS) is an answer, so
+        // both of those are refused. With no passing scalar the readings stop conflicting: the
+        // map passing is the one-object shape, and neither passing is the population shape with
+        // an incidental scalar, which keeps the walk.
+        let a_scalar_passes = scalar_values.iter().any(|v| {
+            predicate_quiet_passes(conjunctions, Rc::new((*v).clone()), resolver)
+        });
+        let map_passes = predicate_quiet_passes(conjunctions, Rc::clone(current), resolver);
+        return match (a_scalar_passes, map_passes) {
+            (true, _) => VarMapFilterReading::Refused,
+            (false, true) => VarMapFilterReading::OneObject,
+            (false, false) => VarMapFilterReading::Walk,
+        };
+    }
+
+    // No scalar entry: a map that holds a key the predicate names is the object under test,
+    // whether the key is its own scalar-less entry or shares a member's name.
+    if map.values.keys().any(|k| names_key(&predicate_keys, k)) {
+        return VarMapFilterReading::OneObject;
+    }
+
+    // A one-member map on which an absence predicate holds reads as one object: a read below the
+    // selection then belongs to the map the author bound. This reading depends on the member
+    // count by design, outside the section aliases above; the trade-off is documented where the
+    // change is described.
+    if map.values.len() == 1 && predicate_quiet_passes(conjunctions, Rc::clone(current), resolver)
+    {
+        return VarMapFilterReading::OneObject;
+    }
+
+    VarMapFilterReading::Walk
+}
+
 type Converters = &'static [(fn(&str) -> bool, fn(&str) -> String)];
 lazy_static! {
     static ref CONVERTERS: Converters = &[
@@ -744,14 +973,71 @@ fn query_retrieval_with_converter<'value, 'loc: 'value>(
         QueryPart::Filter(name, conjunctions) => match &*current {
             PathAwareValue::Map((_path, map)) => match &query[query_index - 1] {
                 QueryPart::AllValues(_name) | QueryPart::AllIndices(_name) => {
-                    check_and_delegate(conjunctions, &None)(
-                        query_index + 1,
-                        query,
-                        Rc::clone(&current),
-                        Rc::clone(&current),
-                        resolver,
-                        converter,
-                    )
+                    // The parser inserts an AllIndices part into every variable-rooted access
+                    // query that continues past the variable (parser.rs, the `is_variable`
+                    // insertion), so `%v[ f ]` and `%v[*][ f ]` arrive here as one query and
+                    // read alike. For that variable-rooted shape over one bound map, read the
+                    // map by the classification instead of unconditionally as one object, so a
+                    // top-level section alias keeps the walk its population idiom needs and the
+                    // mixed silent-pass shape is refused. The shape is exactly the parser's
+                    // variable-ROOTED form, the filter at index 2 behind `[%v, [*], filter]`: a
+                    // literal wildcard such as `Resources.*[ f ]`, a mid-query interpolation
+                    // such as `Resources.%k[*][ f ]`, a named filter (its name asks for the
+                    // walked entries' keys, which only the walk records) and an EMPTY bound map
+                    // all keep today's delegation byte for byte.
+                    if name.is_none()
+                        && !map.is_empty()
+                        && query_index == 2
+                        && query[0].is_variable()
+                    {
+                        match classify_var_map_filter(&current, map, conjunctions, resolver) {
+                            VarMapFilterReading::OneObject => {
+                                check_and_delegate(conjunctions, &None)(
+                                    query_index + 1,
+                                    query,
+                                    Rc::clone(&current),
+                                    Rc::clone(&current),
+                                    resolver,
+                                    converter,
+                                )
+                            }
+
+                            // A refusal must satisfy neither polarity of `empty`, and under a
+                            // `when` gate it must fail the rule closed rather than read as a
+                            // condition that did not match. That is exactly the unevaluatable
+                            // channel: an assertion turns it into FAIL, a gate's enclosing site
+                            // fails its own rule, and the reason travels in the error.
+                            VarMapFilterReading::Refused => {
+                                Err(crate::Error::IncompatibleError(format!(
+                                    "Filter through variable {} over the map at {} is not \
+                                     answered: the entries and the map read as one value give \
+                                     conflicting answers under this predicate. Write the filter \
+                                     on the map's own path to choose a reading",
+                                    query[query_index - 2],
+                                    current.self_path(),
+                                )))
+                            }
+
+                            VarMapFilterReading::Walk => accumulate_map(
+                                Rc::clone(&current),
+                                map,
+                                query_index,
+                                query,
+                                resolver,
+                                converter,
+                                check_and_delegate(conjunctions, name),
+                            ),
+                        }
+                    } else {
+                        check_and_delegate(conjunctions, &None)(
+                            query_index + 1,
+                            query,
+                            Rc::clone(&current),
+                            Rc::clone(&current),
+                            resolver,
+                            converter,
+                        )
+                    }
                 }
 
                 QueryPart::Key(_) => {
