@@ -118,7 +118,27 @@ impl<'a> From<nom::Err<ParserError<'a>>> for Error {
 
 #[cfg(target_arch = "wasm32")]
 impl From<JsValue> for Error {
+    // A terminal construction: the previous body delegated to `err.into()`, which resolved back to
+    // this very impl, so converting any `JsValue` recursed until the stack overflowed instead of
+    // ever building an `Error`.
     fn from(err: JsValue) -> Self {
-        err.into()
+        Error::IllegalArguments(format!("{err:?}"))
+    }
+}
+
+#[cfg(all(test, target_arch = "wasm32"))]
+mod js_value_conversion_tests {
+    use super::Error;
+    use wasm_bindgen::JsValue;
+
+    // Regression for the self-recursive `From<JsValue>` body: the conversion must return, carrying
+    // the value's debug rendering. On the previous body this call overflowed the stack instead of
+    // returning. Runs only under a wasm test harness.
+    #[test]
+    fn js_value_converts_to_a_terminal_error() {
+        match Error::from(JsValue::from_str("boom")) {
+            Error::IllegalArguments(text) => assert!(text.contains("boom")),
+            _other => panic!("expected IllegalArguments"),
+        }
     }
 }
