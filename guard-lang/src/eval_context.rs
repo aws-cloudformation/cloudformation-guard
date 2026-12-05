@@ -320,11 +320,12 @@ fn check_and_delegate<'value, 'loc: 'value>(
     }
 }
 
-/// The CloudFormation top-level sections. A filter through a variable bound to one of them walks
-/// the section's entries, so `let r = Resources` then `%r[ f ]` tests each resource the way
-/// `Resources.*[ f ]` does. Any other map is tested as one object, and `%v.*[ f ]` is the
-/// explicit per-entry form for it. The test reads the bound value's own path rather than the
-/// variable's defining query, so a chain of aliases resolves the same way.
+/// The CloudFormation top-level sections. An unnamed filter through a variable bound to one of
+/// them walks the section's entries, so `let r = Resources` then `%r[ f ]` tests each resource
+/// the way `Resources.*[ f ]` does. Every other case, a named filter included, keeps the
+/// one-object evaluation the engine already had, and `%v.*[ f ]` is the explicit per-entry form.
+/// The test reads the bound value's own path rather than the variable's defining query, so a
+/// chain of aliases resolves the same way.
 const TOP_LEVEL_SECTIONS: [&str; 7] = [
     "/Resources",
     "/Parameters",
@@ -768,12 +769,13 @@ fn query_retrieval_with_converter<'value, 'loc: 'value>(
                     // query that continues past the variable (parser.rs, the `is_variable`
                     // insertion), so `%v[ f ]` and `%v[*][ f ]` arrive here as one query. Only a
                     // top-level section bound through the variable walks its entries (see
-                    // `TOP_LEVEL_SECTIONS`); every other map is tested as one object. The walk
-                    // applies to the variable-ROOTED shape alone, the filter at index 2 behind
-                    // `[%v, [*], filter]`: a literal wildcard such as `Resources.*[ f ]`, a
-                    // mid-query interpolation such as `Resources.%k[*][ f ]`, a named filter (its
-                    // name asks for the walked entries' keys, which only a walk records) and an
-                    // EMPTY bound map are tested as one object.
+                    // `TOP_LEVEL_SECTIONS`); every other case keeps the delegation the engine
+                    // already had. The walk applies to the variable-ROOTED shape alone, the
+                    // filter at index 2 behind `[%v, [*], filter]`: a literal wildcard such as
+                    // `Resources.*[ f ]`, a mid-query interpolation such as
+                    // `Resources.%k[*][ f ]`, a named filter (its name asks for the walked
+                    // entries' keys, which only a walk records) and an EMPTY bound map all take
+                    // the unchanged else branch.
                     if name.is_none()
                         && !map.is_empty()
                         && query_index == 2
