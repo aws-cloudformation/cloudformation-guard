@@ -320,6 +320,27 @@ fn check_and_delegate<'value, 'loc: 'value>(
     }
 }
 
+/// The CloudFormation top-level sections. An unnamed filter through a variable bound to one of
+/// them walks the section's entries, so `let r = Resources` then `%r[ f ]` tests each resource
+/// the way `Resources.*[ f ]` does. Every other case, a named filter included, keeps the
+/// one-object evaluation the engine already had, and `%v.*[ f ]` is the explicit per-entry form.
+/// The test reads the bound value's own path rather than the variable's defining query, so a
+/// chain of aliases resolves the same way.
+const TOP_LEVEL_SECTIONS: [&str; 7] = [
+    "/Resources",
+    "/Parameters",
+    "/Mappings",
+    "/Conditions",
+    "/Outputs",
+    "/Metadata",
+    "/Rules",
+];
+
+fn is_top_level_section_alias(value: &PathAwareValue) -> bool {
+    let path = &value.self_path().0;
+    TOP_LEVEL_SECTIONS.iter().any(|s| path.as_str() == *s)
+}
+
 type Converters = &'static [(fn(&str) -> bool, fn(&str) -> String)];
 lazy_static! {
     static ref CONVERTERS: Converters = &[
@@ -744,14 +765,42 @@ fn query_retrieval_with_converter<'value, 'loc: 'value>(
         QueryPart::Filter(name, conjunctions) => match &*current {
             PathAwareValue::Map((_path, map)) => match &query[query_index - 1] {
                 QueryPart::AllValues(_name) | QueryPart::AllIndices(_name) => {
-                    check_and_delegate(conjunctions, &None)(
-                        query_index + 1,
-                        query,
-                        Rc::clone(&current),
-                        Rc::clone(&current),
-                        resolver,
-                        converter,
-                    )
+                    // The parser inserts an AllIndices part into every variable-rooted access
+                    // query that continues past the variable (parser.rs, the `is_variable`
+                    // insertion), so `%v[ f ]` and `%v[*][ f ]` arrive here as one query. Only a
+                    // top-level section bound through the variable walks its entries (see
+                    // `TOP_LEVEL_SECTIONS`); every other case keeps the delegation the engine
+                    // already had. The walk applies to the variable-ROOTED shape alone, the
+                    // filter at index 2 behind `[%v, [*], filter]`: a literal wildcard such as
+                    // `Resources.*[ f ]`, a mid-query interpolation such as
+                    // `Resources.%k[*][ f ]`, a named filter (its name asks for the walked
+                    // entries' keys, which only a walk records) and an EMPTY bound map all take
+                    // the unchanged else branch.
+                    if name.is_none()
+                        && !map.is_empty()
+                        && query_index == 2
+                        && query[0].is_variable()
+                        && is_top_level_section_alias(&current)
+                    {
+                        accumulate_map(
+                            Rc::clone(&current),
+                            map,
+                            query_index,
+                            query,
+                            resolver,
+                            converter,
+                            check_and_delegate(conjunctions, name),
+                        )
+                    } else {
+                        check_and_delegate(conjunctions, &None)(
+                            query_index + 1,
+                            query,
+                            Rc::clone(&current),
+                            Rc::clone(&current),
+                            resolver,
+                            converter,
+                        )
+                    }
                 }
 
                 QueryPart::Key(_) => {

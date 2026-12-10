@@ -7349,3 +7349,522 @@ fn probe_vacuous_pass_record_shape() -> Result<()> {
     }
     Ok(())
 }
+
+/// A filter through a variable over a map below the template's top-level sections tests the
+/// predicate on the map as one object: a key the predicate names is read from the map itself and
+/// its entries are not walked. `%v[ f ]` and `%v[*][ f ]` are the same query, and `%v.*[ f ]` is
+/// the explicit per-entry spelling. Each row's expected status is the verdict of that evaluation.
+#[test]
+fn a_filter_through_a_variable_reads_a_map_below_the_section_level_as_one_object() -> Result<()> {
+    let cases: &[(&str, &str, &str, Status)] = &[
+        (
+            "scalar-beside-block selects the map (one object)",
+            r#"rule r {
+                 let m = Resources.Box.Metadata
+                 %m[ 'AWS::CloudFormation::Authentication' exists ] !empty
+               }"#,
+            r#"
+            Resources:
+              Box:
+                Metadata:
+                  Marker: present
+                  'AWS::CloudFormation::Authentication':
+                    cfg: { password: x }
+            "#,
+            Status::PASS,
+        ),
+        (
+            "wildcard control on the same document",
+            r#"rule r {
+                 let m = Resources.Box.Metadata
+                 %m[*][ 'AWS::CloudFormation::Authentication' exists ] !empty
+               }"#,
+            r#"
+            Resources:
+              Box:
+                Metadata:
+                  Marker: present
+                  'AWS::CloudFormation::Authentication':
+                    cfg: { password: x }
+            "#,
+            Status::PASS,
+        ),
+        (
+            "no-scalar map whose own key the predicate names (one object)",
+            r#"rule r {
+                 let m = Resources.Box.Metadata
+                 %m[ 'AWS::CloudFormation::Authentication' exists ] !empty
+               }"#,
+            r#"
+            Resources:
+              Box:
+                Metadata:
+                  'AWS::CloudFormation::Authentication':
+                    cfg: { password: x }
+            "#,
+            Status::PASS,
+        ),
+        (
+            "all-scalar map under its own key selects the map",
+            r#"rule r {
+                 let m = Resources.Box.Settings
+                 %m[ Status == 'Enabled' ] !empty
+               }"#,
+            r#"
+            Resources:
+              Box:
+                Settings:
+                  Status: Enabled
+            "#,
+            Status::PASS,
+        ),
+        (
+            "own key beside a member that holds it reads the map's own block",
+            r#"rule r {
+                 let md = Resources.Box.Metadata
+                 %md[ Auth exists ].Auth.password exists
+               }"#,
+            r#"
+            Resources:
+              Box:
+                Metadata:
+                  Auth: { password: x }
+                  Wrapper:
+                    Auth: { other: y }
+            "#,
+            Status::PASS,
+        ),
+        (
+            "the negated predicate over that map selects nothing",
+            r#"rule r {
+                 let md = Resources.Box.Metadata
+                 %md[ Auth !exists ] empty
+               }"#,
+            r#"
+            Resources:
+              Box:
+                Metadata:
+                  Auth: { password: x }
+                  Wrapper:
+                    Auth: { other: y }
+            "#,
+            Status::PASS,
+        ),
+        (
+            "own key one level below a section reads as one object",
+            r#"rule r {
+                 let r = Stack.Resources
+                 %r[ BucketA exists ] !empty
+               }"#,
+            r#"
+            Stack:
+              Resources:
+                BucketA: { Type: B }
+                TableC: { Type: T }
+            "#,
+            Status::PASS,
+        ),
+        (
+            "an empty bound map keeps the base delegation",
+            r#"rule r {
+                 let c = Resources.Box.Cfg
+                 %c[ Tags !exists ] !empty
+               }"#,
+            r#"
+            Resources:
+              Box:
+                Cfg: {}
+            "#,
+            Status::PASS,
+        ),
+        (
+            "a mid-query key interpolation with an explicit wildcard tests the map as one object",
+            r#"rule r {
+                 let k = 'Box'
+                 Resources.%k[*][ Type == 'T1' ] !empty
+               }"#,
+            r#"
+            Resources:
+              Box:
+                A: { Type: T1 }
+                B: { Type: T2 }
+            "#,
+            Status::FAIL,
+        ),
+        (
+            "a block-clause predicate is tested on the map as one object",
+            r#"rule r {
+                 let m = Resources.Box.Meta
+                 %m[ Config { Mode == 'fast' } ] !empty
+               }"#,
+            r#"
+            Resources:
+              Box:
+                Meta:
+                  Config: { Mode: fast }
+                  Other: { X: 1 }
+            "#,
+            Status::PASS,
+        ),
+        (
+            "a population below the sections is tested as one object, not walked",
+            r#"rule r {
+                 let s = Resources.Box.Items
+                 %s[ Type == 'X' ] !empty
+               }"#,
+            r#"
+            Resources:
+              Box:
+                Items:
+                  A: { Type: X }
+                  B: { Type: Y }
+            "#,
+            Status::FAIL,
+        ),
+        (
+            "the explicit per-entry spelling walks the same population",
+            r#"rule r {
+                 let s = Resources.Box.Items
+                 %s.*[ Type == 'X' ] !empty
+               }"#,
+            r#"
+            Resources:
+              Box:
+                Items:
+                  A: { Type: X }
+                  B: { Type: Y }
+            "#,
+            Status::PASS,
+        ),
+        (
+            "one-member map lacking an absence predicate's key: a read below reads the map",
+            r#"rule r {
+                 let md = Resources.Box.Metadata
+                 %md[ Auth !exists ].config exists
+               }"#,
+            r#"
+            Resources:
+              Box:
+                Metadata:
+                  InitOnly:
+                    config: { steps: [] }
+            "#,
+            Status::FAIL,
+        ),
+    ];
+
+    for (label, rules, doc, expected) in cases {
+        let rules_file = RulesFile::try_from(*rules)?;
+        let value =
+            PathAwareValue::try_from(serde_yaml::from_str::<serde_yaml::Value>(doc).unwrap())?;
+        let mut root = root_scope(&rules_file, Rc::new(value));
+        let status = eval_rules_file(&rules_file, &mut root, None)?;
+        assert_eq!(status, *expected, "case: {}", label);
+    }
+    Ok(())
+}
+
+/// A filter through a variable over a nested map gives one verdict whatever the map's member
+/// count. The predicate is tested on the map itself, so a map of one member and a map of two
+/// read alike.
+#[test]
+fn a_filter_through_a_variable_gives_one_verdict_for_any_member_count() -> Result<()> {
+    let cases: &[(&str, &str, &str, Status)] = &[
+        (
+            "one member",
+            r#"rule r {
+                 let props = Resources.Box.Properties
+                 %props[ Owner !exists ] !empty
+               }"#,
+            r#"
+            Resources:
+              Box:
+                Properties:
+                  A: { Owner: o }
+            "#,
+            Status::PASS,
+        ),
+        (
+            "two members",
+            r#"rule r {
+                 let props = Resources.Box.Properties
+                 %props[ Owner !exists ] !empty
+               }"#,
+            r#"
+            Resources:
+              Box:
+                Properties:
+                  A: { Owner: o }
+                  B: { Owner: p }
+            "#,
+            Status::PASS,
+        ),
+    ];
+
+    for (label, rules, doc, expected) in cases {
+        let status = eval_single_rule(rules, doc)?;
+        assert_eq!(status, *expected, "case: {}", label);
+    }
+    Ok(())
+}
+
+/// A filter through a variable bound with `Resources.*` tests each resource as one object.
+/// `Type` is a key of the resource and of its nested `Properties` block; the predicate reads the
+/// resource's own, so a resource of the excluded type selects nothing whatever its nested block
+/// holds.
+#[test]
+fn a_filter_over_a_resources_wildcard_binding_tests_each_resource_as_one_object() -> Result<()> {
+    let cases: &[(&str, &str, &str, Status)] = &[
+        (
+            "no resource of another type",
+            r#"rule r {
+                 let res = Resources.*
+                 %res[ Type != 'AWS::SSM::Parameter' ] empty
+               }"#,
+            r#"
+            Resources:
+              Param:
+                Type: AWS::SSM::Parameter
+                Properties:
+                  Type: String
+                  Value: v
+            "#,
+            Status::PASS,
+        ),
+        (
+            "some resource of another type",
+            r#"rule r {
+                 let res = Resources.*
+                 %res[ Type != 'AWS::SSM::Parameter' ] !empty
+               }"#,
+            r#"
+            Resources:
+              Param:
+                Type: AWS::SSM::Parameter
+                Properties:
+                  Type: String
+                  Value: v
+            "#,
+            Status::FAIL,
+        ),
+    ];
+
+    for (label, rules, doc, expected) in cases {
+        let status = eval_single_rule(rules, doc)?;
+        assert_eq!(status, *expected, "case: {}", label);
+    }
+    Ok(())
+}
+
+/// A map with a scalar entry beside a struct member is tested as one object. Under an absence
+/// predicate the filter selects the map and evaluation completes with that verdict, as an
+/// assertion, with a read after the filter, and as a `when` gate; a positive predicate reads the
+/// map's own value, not the member's.
+#[test]
+fn a_map_with_a_scalar_entry_beside_a_member_is_tested_as_one_object() -> Result<()> {
+    let cases: &[(&str, &str, &str, Status)] = &[
+        (
+            "an absence predicate selects the map",
+            r#"rule r {
+                 let c = Resources.Box.Cfg
+                 %c[ Owner !exists ] !empty
+               }"#,
+            r#"
+            Resources:
+              Box:
+                Cfg:
+                  Mode: fast
+                  A: { Owner: o }
+                  B: { Owner: p }
+            "#,
+            Status::PASS,
+        ),
+        (
+            "a read after the filter reads the map's own scalar entry",
+            r#"rule r {
+                 let c = Resources.Box.Cfg
+                 %c[ Owner !exists ].Mode == 'fast'
+               }"#,
+            r#"
+            Resources:
+              Box:
+                Cfg:
+                  Mode: fast
+                  A: { Owner: o }
+                  B: { Owner: p }
+            "#,
+            Status::PASS,
+        ),
+        (
+            "the same filter as a when gate opens the rule",
+            r#"let c = Resources.Box.Cfg
+               rule r when %c[ Owner !exists ] !empty {
+                 Resources exists
+               }"#,
+            r#"
+            Resources:
+              Box:
+                Cfg:
+                  Mode: fast
+                  A: { Owner: o }
+                  B: { Owner: p }
+            "#,
+            Status::PASS,
+        ),
+        (
+            "a positive predicate reads the map's own value, not the member's",
+            r#"rule r {
+                 let p = Resources.Box.Props
+                 %p[ Name exists ].Name == 'b'
+               }"#,
+            r#"
+            Resources:
+              Box:
+                Props:
+                  Name: a
+                  Inner: { Name: b }
+            "#,
+            Status::FAIL,
+        ),
+    ];
+
+    for (label, rules, doc, expected) in cases {
+        let status = eval_single_rule(rules, doc)?;
+        assert_eq!(status, *expected, "case: {}", label);
+    }
+    Ok(())
+}
+
+/// A read after an absence filter over a map of several structured members reads the map the
+/// predicate selected: `%props[ Owner !exists ].A.Name` is the map's own member `A`, not a member
+/// of an entry that was walked.
+#[test]
+fn a_property_read_after_an_absence_filter_reads_the_selected_map() -> Result<()> {
+    let cases: &[(&str, &str, &str, Status)] = &[
+        (
+            "the read finds the map's member",
+            r#"rule r {
+                 let props = Resources.Box.Properties
+                 %props[ Owner !exists ].A.Name == 'x'
+               }"#,
+            r#"
+            Resources:
+              Box:
+                Properties:
+                  A: { Name: x }
+                  B: { Name: z }
+            "#,
+            Status::PASS,
+        ),
+        (
+            "the read can still fail",
+            r#"rule r {
+                 let props = Resources.Box.Properties
+                 %props[ Owner !exists ].B.Name == 'x'
+               }"#,
+            r#"
+            Resources:
+              Box:
+                Properties:
+                  A: { Name: x }
+                  B: { Name: z }
+            "#,
+            Status::FAIL,
+        ),
+    ];
+
+    for (label, rules, doc, expected) in cases {
+        let status = eval_single_rule(rules, doc)?;
+        assert_eq!(status, *expected, "case: {}", label);
+    }
+    Ok(())
+}
+
+/// Under a binding of a TOP-LEVEL section (`let r = Resources`, `let p = Parameters`, ...) the
+/// map is not tested as one object: its entries are walked, so a predicate never reads
+/// differently by member count alone and the population idiom keeps its selection. These rows are
+/// red before the fix (the one-object reading swallowed the sections) and pin the walk after it.
+#[test]
+fn the_one_object_readings_do_not_apply_to_a_top_level_section_alias() -> Result<()> {
+    let cases: &[(&str, &str, &str, Status)] = &[
+        (
+            "alias walk selects the one instance and fails its property",
+            r#"rule r {
+                 let r = Resources
+                 %r[ DeletionPolicy !exists ].Properties.PubliclyAccessible !exists
+               }"#,
+            r#"
+            Resources:
+              Db:
+                Type: AWS::RDS::DBInstance
+                Properties:
+                  PubliclyAccessible: true
+            "#,
+            Status::FAIL,
+        ),
+        (
+            "alias walk over Parameters selects the matching parameter",
+            r#"rule r {
+                 let p = Parameters
+                 %p[ Type == 'AWS::EC2::KeyPair::KeyName' ].AllowedPattern exists
+               }"#,
+            r#"
+            Parameters:
+              Type:
+                Default: not-a-real-parameter-type
+              KeyName:
+                Type: AWS::EC2::KeyPair::KeyName
+            "#,
+            Status::FAIL,
+        ),
+        (
+            "alias own-key filter selects none over one member, !empty",
+            r#"rule r {
+                 let r = Resources
+                 %r[ BucketA exists ] !empty
+               }"#,
+            r#"
+            Resources:
+              BucketA: { Type: B }
+            "#,
+            Status::FAIL,
+        ),
+        (
+            "alias own-key filter selects none over one member, empty",
+            r#"rule r {
+                 let r = Resources
+                 %r[ BucketA exists ] empty
+               }"#,
+            r#"
+            Resources:
+              BucketA: { Type: B }
+            "#,
+            Status::PASS,
+        ),
+        (
+            "population idiom through the alias keeps its selection",
+            r#"rule r {
+                 let r = Resources
+                 %r[ Type == 'AWS::S3::Bucket' ] !empty
+               }"#,
+            r#"
+            Resources:
+              BucketA:
+                Type: AWS::S3::Bucket
+              TableC:
+                Type: AWS::DynamoDB::Table
+            "#,
+            Status::PASS,
+        ),
+    ];
+
+    for (label, rules, doc, expected) in cases {
+        let rules_file = RulesFile::try_from(*rules)?;
+        let value =
+            PathAwareValue::try_from(serde_yaml::from_str::<serde_yaml::Value>(doc).unwrap())?;
+        let mut root = root_scope(&rules_file, Rc::new(value));
+        let status = eval_rules_file(&rules_file, &mut root, None)?;
+        assert_eq!(status, *expected, "case: {}", label);
+    }
+    Ok(())
+}
