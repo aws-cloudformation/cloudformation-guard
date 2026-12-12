@@ -301,6 +301,7 @@ An enclosing condition also does not restrict which resources a type block selec
 let checked_volumes = Resources.*[
     Type == 'AWS::EC2::Volume'
     Metadata.guard.SuppressedRules not exists or
+    Metadata.guard.SuppressedRules empty or
     Metadata.guard.SuppressedRules.* != 'VOLUMES_ARE_ENCRYPTED'
 ]
 

@@ -8,7 +8,7 @@ use crate::{
     },
     path_value::Location,
     short_form_to_long,
-    values::MarkedValue,
+    values::{is_yaml_1_1_only_boolean, parse_yaml_boolean, MarkedValue},
     SEQUENCE_VALUE_FUNC_REF, SINGLE_VALUE_FUNC_REF,
 };
 
@@ -79,47 +79,48 @@ impl Loader {
             Err(_) => "".to_string(),
         };
 
-        let path_value = if self.expects_mapping_key() && parse_bool(&val).is_some() {
-            MarkedValue::String(val, location)
-        } else if let Some(tag) = tag {
-            let handle = tag.get_handle();
-            let suffix = tag.get_suffix(handle.len());
-
-            if handle == "!" {
-                handle_single_value_func_ref(val.clone(), location.clone(), suffix.as_ref())
-                    .map_or(MarkedValue::String(val, location), std::convert::identity)
-            } else if suffix.starts_with(TYPE_REF_PREFIX) {
-                handle_type_ref(val, location, suffix.as_ref())
-            } else {
+        let path_value =
+            if self.expects_mapping_key() && tag.is_none() && is_yaml_1_1_only_boolean(&val) {
                 MarkedValue::String(val, location)
-            }
-        } else if style != ScalarStyle::Plain {
-            MarkedValue::String(val, location)
-        } else {
-            match val.parse::<i64>() {
-                Ok(i) => MarkedValue::Int(i, location),
-                Err(_) => match val.parse::<f64>() {
-                    // `f64::from_str` also accepts `nan`, `inf` and `infinity`, none of which
-                    // YAML resolves to a float. YAML spells the non-finite floats `.nan` and
-                    // `.inf`, and those spellings already fall through to `String` here, so
-                    // accepting the Rust-only ones made the two halves disagree.
-                    //
-                    // Keeping `NaN` out of the value space is the part that matters:
-                    // `PathAwareValue` asserts `Eq` and hashes its own contents, and
-                    // `Float(NaN)` is not equal to itself. A NaN-keyed entry can never be
-                    // found again, and no comparison against one can be answered, so a clause
-                    // that guards on it cannot decide either way.
-                    Ok(f) if f.is_finite() => MarkedValue::Float(f, location),
-                    _ => match parse_bool(&val) {
-                        Some(b) => MarkedValue::Bool(b, location),
-                        None => match val.to_lowercase().as_str() {
-                            "~" | "null" => MarkedValue::Null(location),
-                            _ => MarkedValue::String(val, location),
+            } else if let Some(tag) = tag {
+                let handle = tag.get_handle();
+                let suffix = tag.get_suffix(handle.len());
+
+                if handle == "!" {
+                    handle_single_value_func_ref(val.clone(), location.clone(), suffix.as_ref())
+                        .map_or(MarkedValue::String(val, location), std::convert::identity)
+                } else if suffix.starts_with(TYPE_REF_PREFIX) {
+                    handle_type_ref(val, location, suffix.as_ref())
+                } else {
+                    MarkedValue::String(val, location)
+                }
+            } else if style != ScalarStyle::Plain {
+                MarkedValue::String(val, location)
+            } else {
+                match val.parse::<i64>() {
+                    Ok(i) => MarkedValue::Int(i, location),
+                    Err(_) => match val.parse::<f64>() {
+                        // `f64::from_str` also accepts `nan`, `inf` and `infinity`, none of which
+                        // YAML resolves to a float. YAML spells the non-finite floats `.nan` and
+                        // `.inf`, and those spellings already fall through to `String` here, so
+                        // accepting the Rust-only ones made the two halves disagree.
+                        //
+                        // Keeping `NaN` out of the value space is the part that matters:
+                        // `PathAwareValue` asserts `Eq` and hashes its own contents, and
+                        // `Float(NaN)` is not equal to itself. A NaN-keyed entry can never be
+                        // found again, and no comparison against one can be answered, so a clause
+                        // that guards on it cannot decide either way.
+                        Ok(f) if f.is_finite() => MarkedValue::Float(f, location),
+                        _ => match parse_yaml_boolean(&val) {
+                            Some(b) => MarkedValue::Bool(b, location),
+                            None => match val.to_lowercase().as_str() {
+                                "~" | "null" => MarkedValue::Null(location),
+                                _ => MarkedValue::String(val, location),
+                            },
                         },
                     },
-                },
-            }
-        };
+                }
+            };
 
         self.stack.push(path_value);
     }
@@ -230,22 +231,9 @@ fn handle_sequence_value_func_ref(loc: Location, fn_ref: &str) -> Option<MarkedV
     None
 }
 
-// YAML 1.1 booleans may be written in lowercase, Capitalized or UPPERCASE form
-fn parse_bool(val: &str) -> Option<bool> {
-    match val {
-        "true" | "True" | "TRUE" | "yes" | "Yes" | "YES" | "on" | "On" | "ON" | "y" | "Y" => {
-            Some(true)
-        }
-        "false" | "False" | "FALSE" | "no" | "No" | "NO" | "off" | "Off" | "OFF" | "n" | "N" => {
-            Some(false)
-        }
-        _ => None,
-    }
-}
-
 fn handle_type_ref(val: String, loc: Location, type_ref: &str) -> MarkedValue {
     match type_ref {
-        "tag:yaml.org,2002:bool" => match parse_bool(&val) {
+        "tag:yaml.org,2002:bool" => match parse_yaml_boolean(&val) {
             None => MarkedValue::String(val, loc),
             Some(v) => MarkedValue::Bool(v, loc),
         },

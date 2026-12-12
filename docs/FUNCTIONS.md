@@ -68,7 +68,7 @@ you can now evaluate certain properties of this struct just like with a normal J
 
 #### Return value
 
-Query of JSON value(s) corresponding to every string literal resolved from input query
+Query of JSON value(s) corresponding to every string literal resolved from input query. An empty, whitespace-only, or comment-only string returns `null`. Parsed values retain the source location of the string field in the input document.
 
 #### Example
 

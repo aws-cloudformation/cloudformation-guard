@@ -14,7 +14,7 @@ use crate::{
         test::{parse_test_specs, TestSpec},
         validate, SUCCESS_STATUS_CODE, TEST_ERROR_STATUS_CODE, TEST_FAILURE_STATUS_CODE,
     },
-    rules::{eval::eval_rules_file, exprs::RulesFile, Status},
+    rules::{eval::eval_rules_file, exprs::RulesFile, path_value::PathAwareValue, Status},
 };
 use std::io::Write;
 
@@ -72,7 +72,7 @@ impl<'report> GenericReporter<'report> {
     ) -> crate::rules::Result<HashMap<String, indexmap::IndexSet<String>>> {
         let mut by_result = HashMap::new();
 
-        let root = spec.input;
+        let root = PathAwareValue::try_from(spec.input)?;
         let mut root_scope = crate::rules::eval_context::root_scope(&self.rules, Rc::new(root));
         eval_rules_file(&self.rules, &mut root_scope, None)?;
 

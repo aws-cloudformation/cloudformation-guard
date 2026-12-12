@@ -13,7 +13,6 @@ use clap::Args;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
-use std::convert::{TryFrom, TryInto};
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -31,8 +30,6 @@ use crate::commands::{
     RULES_FILE, TEST_DATA,
 };
 use crate::rules::errors::Error;
-use crate::rules::path_value::PathAwareValue;
-use crate::rules::values::MarkedValue;
 use crate::rules::Result;
 use crate::utils::reader::Reader;
 use crate::utils::writer::Writer;
@@ -507,100 +504,37 @@ pub struct TestExpectations {
     pub rules: HashMap<String, String>,
 }
 
-#[derive(Deserialize, Debug)]
-struct SerializedTestSpec {
-    name: Option<String>,
-    #[serde(rename = "input")]
-    _input: serde_yaml::Value,
-    expectations: TestExpectations,
-}
-
-#[derive(Debug)]
+#[derive(Serialize, Deserialize, Debug)]
 pub struct TestSpec {
     pub name: Option<String>,
-    pub input: PathAwareValue,
+    pub input: serde_yaml::Value,
     pub expectations: TestExpectations,
 }
 
 pub(crate) fn parse_test_specs(data: &str, path: &Path) -> Result<Vec<TestSpec>> {
-    let serialized_specs = match serde_yaml::from_str::<Vec<SerializedTestSpec>>(data) {
-        Ok(specs) => specs,
-        Err(yaml_error) => match serde_json::from_str::<Vec<SerializedTestSpec>>(data) {
-            Ok(specs) => specs,
-            Err(json_error) => {
-                return Err(Error::ParseError(format!(
-                    "Unable to process data in file {}, YAML error {}, JSON error {}",
-                    path.display(),
-                    yaml_error,
-                    json_error
-                )))
+    match serde_yaml::from_str::<Vec<TestSpec>>(data) {
+        Ok(mut specs) => {
+            if let Ok(std::borrow::Cow::Owned(normalized)) =
+                crate::rules::values::normalize_yaml_booleans(data)
+            {
+                if let Ok(normalized_specs) = serde_yaml::from_str::<Vec<TestSpec>>(&normalized) {
+                    if normalized_specs.len() == specs.len() {
+                        for (spec, normalized_spec) in specs.iter_mut().zip(normalized_specs) {
+                            spec.input = normalized_spec.input;
+                        }
+                    }
+                }
             }
-        },
-    };
-
-    let marked_document = crate::rules::values::read_from(data).map_err(|error| {
-        Error::ParseError(format!(
-            "Unable to process data in file {}, Error {}",
-            path.display(),
-            error
-        ))
-    })?;
-    let marked_inputs = extract_test_inputs(marked_document, path)?;
-
-    if serialized_specs.len() != marked_inputs.len() {
-        return Err(Error::ParseError(format!(
-            "Unable to process data in file {}, the metadata and input parsers found different test counts",
-            path.display()
-        )));
-    }
-
-    serialized_specs
-        .into_iter()
-        .zip(marked_inputs)
-        .map(|(serialized, input)| {
-            let located_input = PathAwareValue::try_from(input)?;
-            let (_, plain_input): (String, serde_json::Value) = (&located_input).try_into()?;
-            Ok(TestSpec {
-                name: serialized.name,
-                input: PathAwareValue::try_from(plain_input)?,
-                expectations: serialized.expectations,
-            })
-        })
-        .collect()
-}
-
-fn extract_test_inputs(document: MarkedValue, path: &Path) -> Result<Vec<MarkedValue>> {
-    let test_cases = match document {
-        MarkedValue::List(test_cases, _) => test_cases,
-        _ => {
-            return Err(Error::ParseError(format!(
-                "Unable to process data in file {}, expected a list of test cases",
-                path.display()
-            )))
+            Ok(specs)
         }
-    };
-
-    test_cases
-        .into_iter()
-        .enumerate()
-        .map(|(index, test_case)| match test_case {
-            MarkedValue::Map(fields, _) => fields
-                .into_iter()
-                .find_map(|((name, _), value)| (name == "input").then_some(value))
-                .ok_or_else(|| {
-                    Error::ParseError(format!(
-                        "Unable to process data in file {}, test case {} has no input",
-                        path.display(),
-                        index + 1
-                    ))
-                }),
-            _ => Err(Error::ParseError(format!(
-                "Unable to process data in file {}, test case {} is not a map",
+        Err(_) => serde_json::from_str::<Vec<TestSpec>>(data).map_err(|error| {
+            Error::ParseError(format!(
+                "Unable to process data in file {}, Error {},",
                 path.display(),
-                index + 1
-            ))),
-        })
-        .collect()
+                error
+            ))
+        }),
+    }
 }
 
 struct OrderedTestDirectory {
@@ -738,9 +672,64 @@ mod test_spec_parser_tests {
         let specs = parse_test_specs(data, Path::new("boolean-tests.yaml"))?;
         let input = serde_json::to_value(&specs[0].input)?;
 
-        assert_eq!(input["value"]["unquoted"], serde_json::json!(true));
-        assert_eq!(input["value"]["quoted"], serde_json::json!("yes"));
-        assert_eq!(input["value"]["Y"], serde_json::json!(1));
+        assert_eq!(input["unquoted"], serde_json::json!(true));
+        assert_eq!(input["quoted"], serde_json::json!("yes"));
+        assert_eq!(input["Y"], serde_json::json!(1));
+        Ok(())
+    }
+
+    #[test]
+    fn test_specs_preserve_aliases_outside_and_inside_inputs() -> Result<()> {
+        let data = r#"
+- name: anchored
+  input: &input
+    enabled: yes
+  expectations:
+    rules:
+      check: &pass PASS
+- name: aliased
+  input: *input
+  expectations:
+    rules:
+      check: *pass
+"#;
+
+        let specs = parse_test_specs(data, Path::new("alias-tests.yaml"))?;
+        assert_eq!(specs.len(), 2);
+        for spec in specs {
+            let input = serde_json::to_value(spec.input)?;
+            assert_eq!(input["enabled"], serde_json::json!(true));
+            assert_eq!(spec.expectations.rules["check"], "PASS");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_specs_preserve_json_surrogate_pairs() -> Result<()> {
+        let data = r#"[{"name":"emoji","input":{"emoji":"\ud83d\ude00"},"expectations":{"rules":{"check":"PASS"}}}]"#;
+
+        let specs = parse_test_specs(data, Path::new("emoji-tests.json"))?;
+        let input = serde_json::to_value(&specs[0].input)?;
+        assert_eq!(input["emoji"], serde_json::json!("😀"));
+        Ok(())
+    }
+
+    #[test]
+    fn test_spec_remains_serializable_and_deserializable() {
+        fn assert_serde<T>()
+        where
+            T: Serialize + for<'de> Deserialize<'de>,
+        {
+        }
+
+        assert_serde::<TestSpec>();
+    }
+
+    #[test]
+    fn empty_test_file_contains_no_test_cases() -> Result<()> {
+        for data in ["", "# TODO\n", "---\n"] {
+            assert!(parse_test_specs(data, Path::new("empty-tests.yaml"))?.is_empty());
+        }
         Ok(())
     }
 }

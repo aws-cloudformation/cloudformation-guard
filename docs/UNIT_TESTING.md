@@ -69,7 +69,7 @@ rule check_rest_api_has_vpc_access when check_rest_api_is_private {
             #     aws:sourceVpc
             #           
             some Policy.Statement[*] {
-                Condition.*[ keys == /aws:[sS]ource(Vpc|VPC|Vpce|VPCE)/ ] !empty
+                Condition.*[ keys == /(?i)^aws:Source(Vpc|Vpce)$/ ] !empty
             }
         }
     }

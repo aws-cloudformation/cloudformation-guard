@@ -109,6 +109,18 @@ fn yaml_boolean_spellings_remain_string_mapping_keys(#[case] key: &str) -> Resul
 }
 
 #[rstest::rstest]
+#[case("true: 1")]
+#[case("False: 1")]
+#[case("!!bool yes: 1")]
+fn boolean_typed_mapping_keys_are_rejected(#[case] document: &str) {
+    let mut loader = Loader::new();
+    assert!(matches!(
+        loader.load(document.to_string()),
+        Err(Error::InternalError(InvalidKeyType(_)))
+    ));
+}
+
+#[rstest::rstest]
 #[case::mixed_case("tRUE")]
 #[case::not_a_bool("maybe")]
 fn test_handle_bool_invalid_spelling_with_tag_loads_as_string(#[case] arg: &str) -> Result<()> {

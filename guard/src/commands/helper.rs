@@ -27,14 +27,21 @@ pub fn validate_and_return_json(
     rules: ValidateInput,
     verbose: bool,
 ) -> Result<String> {
-    let path_value = crate::rules::values::read_from(data.content)
-        .and_then(PathAwareValue::try_from)
-        .map_err(|e| {
-            Error::ParseError(format!(
-                "Unable to process data in file {}, Error {e},",
-                data.file_name,
-            ))
-        })?;
+    let path_value = match serde_json::from_str::<serde_json::Value>(data.content) {
+        Ok(value) => PathAwareValue::try_from(value),
+        Err(_) => {
+            let normalized = crate::rules::values::normalize_yaml_booleans(data.content)
+                .unwrap_or(std::borrow::Cow::Borrowed(data.content));
+            let value = serde_yaml::from_str::<serde_yaml::Value>(&normalized)?;
+            PathAwareValue::try_from(value)
+        }
+    }
+    .map_err(|e| {
+        Error::ParseError(format!(
+            "Unable to process data in file {}, Error {e},",
+            data.file_name,
+        ))
+    })?;
 
     let input_data = DataFile {
         content: "".to_string(), // not used later
@@ -86,7 +93,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn library_validation_rejects_empty_yaml_without_panicking() {
+    fn library_validation_accepts_empty_data() {
         let result = validate_and_return_json(
             ValidateInput {
                 content: "",
@@ -99,10 +106,115 @@ mod tests {
             false,
         );
 
-        assert!(matches!(
-            result,
-            Err(Error::ParseError(message)) if message.contains("Unable to parse an empty YAML document")
-        ));
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn library_validation_accepts_json_surrogate_pairs() -> Result<()> {
+        let output = validate_and_return_json(
+            ValidateInput {
+                content: r#"{"emoji":"\ud83d\ude00"}"#,
+                file_name: "data.json",
+            },
+            ValidateInput {
+                content: "rule check { emoji is_string }\n",
+                file_name: "rules.guard",
+            },
+            true,
+        )?;
+
+        let report: serde_json::Value = serde_json::from_str(&output)?;
+        assert_eq!(report["container"]["FileCheck"]["status"], "PASS");
+        Ok(())
+    }
+
+    #[test]
+    fn library_validation_rejects_multiple_yaml_documents() {
+        let result = validate_and_return_json(
+            ValidateInput {
+                content: "value: true\n---\nvalue: false\n",
+                file_name: "data.yaml",
+            },
+            ValidateInput {
+                content: "rule check { value == true }\n",
+                file_name: "rules.guard",
+            },
+            false,
+        );
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn library_validation_rejects_duplicate_keys() {
+        let result = validate_and_return_json(
+            ValidateInput {
+                content: "value: false\nvalue: true\n",
+                file_name: "data.yaml",
+            },
+            ValidateInput {
+                content: "rule check { value == true }\n",
+                file_name: "rules.guard",
+            },
+            false,
+        );
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn library_validation_limits_json_nesting_depth() {
+        let nested = format!("{}0{}", "[".repeat(256), "]".repeat(256));
+        let result = validate_and_return_json(
+            ValidateInput {
+                content: &nested,
+                file_name: "data.json",
+            },
+            ValidateInput {
+                content: "rule check { this exists }\n",
+                file_name: "rules.guard",
+            },
+            false,
+        );
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn library_non_verbose_output_keeps_location_contract() -> Result<()> {
+        let output = validate_and_return_json(
+            ValidateInput {
+                content: "value: false\n",
+                file_name: "data.yaml",
+            },
+            ValidateInput {
+                content: "rule check { value == true }\n",
+                file_name: "rules.guard",
+            },
+            false,
+        )?;
+
+        assert!(output.contains("[L:0,C:0]"));
+        Ok(())
+    }
+
+    #[test]
+    fn library_validation_accepts_yaml_aliases() -> Result<()> {
+        let output = validate_and_return_json(
+            ValidateInput {
+                content: "default: &flag yes\nvalue: *flag\n",
+                file_name: "data.yaml",
+            },
+            ValidateInput {
+                content: "rule check { value == true }\n",
+                file_name: "rules.guard",
+            },
+            true,
+        )?;
+
+        let report: serde_json::Value = serde_json::from_str(&output)?;
+        assert_eq!(report["container"]["FileCheck"]["status"], "PASS");
+        Ok(())
     }
 
     #[test]

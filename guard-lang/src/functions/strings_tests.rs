@@ -75,6 +75,64 @@ fn json_parse_uses_the_shared_yaml_scalar_schema() -> crate::Result<()> {
 }
 
 #[test]
+fn json_parse_preserves_empty_values_and_outer_locations() -> crate::Result<()> {
+    let path = Path(
+        "/Resources/Doc/Properties/PolicyText".to_string(),
+        Location::new(8, 11),
+    );
+
+    let empty = QueryResult::Resolved(Rc::new(PathAwareValue::String((
+        path.clone(),
+        String::new(),
+    ))));
+    let parsed_empty = json_parse(&[empty])?;
+    assert!(matches!(
+        parsed_empty[0].as_ref(),
+        Some(PathAwareValue::Null(parsed_path)) if parsed_path == &path
+    ));
+
+    let document = QueryResult::Resolved(Rc::new(PathAwareValue::String((
+        path.clone(),
+        r#"{"Effect":"Deny"}"#.to_string(),
+    ))));
+    let parsed_document = json_parse(&[document])?;
+    let Some(PathAwareValue::Map((_, values))) = parsed_document[0].as_ref() else {
+        panic!("expected a parsed map")
+    };
+    assert_eq!(values.values["Effect"].self_path().1, Location::new(8, 11));
+    Ok(())
+}
+
+#[test]
+fn json_parse_preserves_yaml_aliases_and_validation_errors() -> crate::Result<()> {
+    let aliased = QueryResult::Resolved(Rc::new(PathAwareValue::String((
+        Path::root(),
+        "default: &flag yes\nvalue: *flag\n".to_string(),
+    ))));
+    let parsed = json_parse(&[aliased])?;
+    let Some(PathAwareValue::Map((_, values))) = parsed[0].as_ref() else {
+        panic!("expected a parsed map")
+    };
+    assert!(matches!(
+        values.values.get("value"),
+        Some(PathAwareValue::Bool((_, true)))
+    ));
+
+    let multiple_documents = QueryResult::Resolved(Rc::new(PathAwareValue::String((
+        Path::root(),
+        "value: true\n---\nvalue: false\n".to_string(),
+    ))));
+    assert!(json_parse(&[multiple_documents]).is_err());
+
+    let duplicate_keys = QueryResult::Resolved(Rc::new(PathAwareValue::String((
+        Path::root(),
+        "value: false\nvalue: true\n".to_string(),
+    ))));
+    assert!(json_parse(&[duplicate_keys]).is_err());
+    Ok(())
+}
+
+#[test]
 fn test_regex_replace() -> crate::Result<()> {
     let value_str = r#"
     Resources:

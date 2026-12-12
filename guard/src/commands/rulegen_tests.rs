@@ -51,6 +51,7 @@ Resources:
     Type: AWS::EC2::Volume
     Properties:
       Encrypted: yes
+      Name: "yes"
 "#;
 
     let mut writer = Writer::default();
@@ -60,6 +61,30 @@ Resources:
         generated_rules["AWS::EC2::Volume"]["Encrypted"],
         vec!["true".to_string()].into_iter().collect()
     );
+    assert_eq!(
+        generated_rules["AWS::EC2::Volume"]["Name"],
+        vec!["\"yes\"".to_string()].into_iter().collect()
+    );
+}
+
+#[test]
+fn rulegen_preserves_yaml_aliases_and_rejects_multiple_documents() {
+    let aliased = r#"
+Resources:
+  First: &volume
+    Type: AWS::EC2::Volume
+    Properties:
+      Encrypted: yes
+  Second: *volume
+"#;
+    let template = super::parse_template(aliased).unwrap();
+    assert_eq!(
+        template["Resources"]["Second"]["Properties"]["Encrypted"],
+        true
+    );
+
+    let multiple_documents = "Resources: {}\n---\nResources: {}\n";
+    assert!(super::parse_template(multiple_documents).is_err());
 }
 
 #[test]

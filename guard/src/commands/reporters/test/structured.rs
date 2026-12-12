@@ -320,9 +320,10 @@ fn get_test_data(specs: Vec<TestSpec>) -> crate::rules::Result<Vec<TestData>> {
              input,
              expectations,
          }| {
+            let root = PathAwareValue::try_from(input)?;
             acc.push(TestData {
                 name: name.unwrap_or_default(),
-                path_value: Rc::new(input),
+                path_value: Rc::new(root),
                 expectations,
             });
 

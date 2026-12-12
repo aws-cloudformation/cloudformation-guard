@@ -505,18 +505,17 @@ A rule reference inside another rule's body is an assertion, including a paramet
 When an empty selection is expected, express applicability on the outer rule and evaluate the filtered values directly:
 
 ```
-let kms_keys = Resources.*[Type == 'AWS::KMS::Key']
-let kms_key_properties = %kms_keys.Properties
-let rsa_encryption_keys = %kms_key_properties[
-    KeyUsage not exists or
-    KeyUsage == 'ENCRYPT_DECRYPT'
+let rsa_encryption_keys = Resources.*[
+    Type == 'AWS::KMS::Key'
+    Properties.KeyUsage not exists or
+    Properties.KeyUsage == 'ENCRYPT_DECRYPT'
 
-    KeySpec exists
-    KeySpec == /^RSA_/
+    Properties.KeySpec exists
+    Properties.KeySpec == /^RSA_/
 ]
 
 rule kms_asymmetric_rsa_keyspec_check when %rsa_encryption_keys !empty {
-    %rsa_encryption_keys {
+    %rsa_encryption_keys.Properties {
         KeySpec not in ['RSA_2048']
     }
 }

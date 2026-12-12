@@ -51,6 +51,22 @@
     rules:
       prevent_outbound_access_to_any_ip: FAIL
       prevent_inbound_access_to_any_ip: FAIL
+- name: Dual-stack ranges with nonzero prefixes pass
+  input:
+    Resources:
+      sgRestricted:
+        Type: 'AWS::EC2::SecurityGroup'
+        Properties:
+          SecurityGroupIngress:
+            - CidrIp: 10.0.0.0/20
+            - CidrIpv6: '2001:db8::/60'
+          SecurityGroupEgress:
+            - CidrIp: 10.0.0.0/20
+            - CidrIpv6: '2001:db8::/60'
+  expectations:
+    rules:
+      prevent_outbound_access_to_any_ip: PASS
+      prevent_inbound_access_to_any_ip: PASS
 - name: Noncanonical addresses with a zero-length prefix fail
   input:
     Resources:

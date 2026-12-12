@@ -136,3 +136,21 @@
   expectations:
     rules:
       check_rest_api_is_private_and_has_access: PASS
+- name: Uppercase source VPCE key is accepted
+  input:
+    Resources:
+      apiGw:
+        Type: 'AWS::ApiGateway::RestApi'
+        Properties:
+          EndpointConfiguration: ["PRIVATE"]
+          Policy:
+            Statement:
+              - Action: '*'
+                Effect: Allow
+                Resource: ['*']
+                Condition:
+                  StringLike:
+                    'AWS:SOURCEVPCE': 'vpce-123456789'
+  expectations:
+    rules:
+      check_rest_api_is_private_and_has_access: PASS

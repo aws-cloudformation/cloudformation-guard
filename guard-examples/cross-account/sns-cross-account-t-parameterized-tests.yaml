@@ -86,7 +86,7 @@
     rules:
       check_sns_topic_cross_account: PASS
 
-- name: Uppercase source ARN key with an unapproved account, FAIL
+- name: Mixed-case disallowed source owner cannot hide behind an allowed source account, FAIL
   input:
     Resources:
       snsPolicy:
@@ -100,8 +100,9 @@
                 Action: sns:Publish
                 Resource: arn:aws:sns:us-east-2:111122223333:MyTopic
                 Condition:
-                  ArnEquals:
-                    AWS:SOURCEARN: arn:aws:s3:::666677778888-source
+                  StringEquals:
+                    aws:SourceAccount: "444455556666"
+                    AWS:SOURCEOWNER: "666677778888"
   expectations:
     rules:
       check_sns_topic_cross_account: FAIL

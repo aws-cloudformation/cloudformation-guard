@@ -4288,67 +4288,77 @@ fn parameterized_assertions_fail_if_the_called_rule_skips() -> Result<()> {
 #[test]
 fn applicability_filter_produces_the_expected_kms_rule_status() -> Result<()> {
     let rules = r###"
-    let kms_keys = Resources.*[Type == "AWS::KMS::Key"]
-    let kms_key_properties = %kms_keys.Properties
-    let applicable_kms_keys = %kms_key_properties[
-        KeyUsage not exists or
-        KeyUsage == "ENCRYPT_DECRYPT"
+    let applicable_kms_keys = Resources.*[
+        Type == "AWS::KMS::Key"
+        Properties.KeyUsage not exists or
+        Properties.KeyUsage == "ENCRYPT_DECRYPT"
 
-        KeySpec exists
-        KeySpec == /^RSA_/
+        Properties.KeySpec exists
+        Properties.KeySpec == /^RSA_/
     ]
 
-    rule kms_asymmetric_rsa_keyspec_check when %kms_keys !empty
-                                               %applicable_kms_keys !empty {
-        %applicable_kms_keys {
+    rule kms_asymmetric_rsa_keyspec_check when %applicable_kms_keys !empty {
+        %applicable_kms_keys.Properties {
             KeySpec not in ["RSA_2048"]
         }
     }
     "###;
 
-    for (input, expected) in [
-        (r#"{ "Resources": {} }"#, Status::SKIP),
+    for (label, input, expected) in [
+        ("no KMS keys", r#"{ "Resources": {} }"#, Status::SKIP),
         (
-            r#"{
-                "Resources": {
-                    "Key": {
-                        "Type": "AWS::KMS::Key",
-                        "Properties": { "KeyUsage": "ENCRYPT_DECRYPT" }
-                    }
-                }
-            }"#,
+            "KMS key without Properties",
+            r#"{ "Resources": { "Key": { "Type": "AWS::KMS::Key" } } }"#,
             Status::SKIP,
         ),
         (
-            r#"{
-                "Resources": {
-                    "Key": {
-                        "Type": "AWS::KMS::Key",
-                        "Properties": {
-                            "KeyUsage": "ENCRYPT_DECRYPT",
-                            "KeySpec": "RSA_2048"
-                        }
-                    }
-                }
-            }"#,
+            "signing key",
+            r#"{ "Resources": { "Key": { "Type": "AWS::KMS::Key", "Properties": { "KeyUsage": "SIGN_VERIFY", "KeySpec": "RSA_2048" } } } }"#,
+            Status::SKIP,
+        ),
+        (
+            "encryption key without KeySpec",
+            r#"{ "Resources": { "Key": { "Type": "AWS::KMS::Key", "Properties": { "KeyUsage": "ENCRYPT_DECRYPT" } } } }"#,
+            Status::SKIP,
+        ),
+        (
+            "non-RSA encryption key",
+            r#"{ "Resources": { "Key": { "Type": "AWS::KMS::Key", "Properties": { "KeyUsage": "ENCRYPT_DECRYPT", "KeySpec": "ECC_NIST_P256" } } } }"#,
+            Status::SKIP,
+        ),
+        (
+            "disallowed RSA key with default usage",
+            r#"{ "Resources": { "Key": { "Type": "AWS::KMS::Key", "Properties": { "KeySpec": "RSA_2048" } } } }"#,
             Status::FAIL,
         ),
         (
-            r#"{
-                "Resources": {
-                    "Key": {
-                        "Type": "AWS::KMS::Key",
-                        "Properties": {
-                            "KeyUsage": "ENCRYPT_DECRYPT",
-                            "KeySpec": "RSA_4096"
-                        }
-                    }
-                }
-            }"#,
+            "disallowed RSA encryption key",
+            r#"{ "Resources": { "Key": { "Type": "AWS::KMS::Key", "Properties": { "KeyUsage": "ENCRYPT_DECRYPT", "KeySpec": "RSA_2048" } } } }"#,
+            Status::FAIL,
+        ),
+        (
+            "allowed RSA encryption key",
+            r#"{ "Resources": { "Key": { "Type": "AWS::KMS::Key", "Properties": { "KeyUsage": "ENCRYPT_DECRYPT", "KeySpec": "RSA_4096" } } } }"#,
+            Status::PASS,
+        ),
+        (
+            "missing Properties beside a disallowed key",
+            r#"{ "Resources": {
+                "Missing": { "Type": "AWS::KMS::Key" },
+                "Disallowed": { "Type": "AWS::KMS::Key", "Properties": { "KeyUsage": "ENCRYPT_DECRYPT", "KeySpec": "RSA_2048" } }
+            } }"#,
+            Status::FAIL,
+        ),
+        (
+            "signing key beside an allowed encryption key",
+            r#"{ "Resources": {
+                "Signing": { "Type": "AWS::KMS::Key", "Properties": { "KeyUsage": "SIGN_VERIFY", "KeySpec": "RSA_2048" } },
+                "Allowed": { "Type": "AWS::KMS::Key", "Properties": { "KeyUsage": "ENCRYPT_DECRYPT", "KeySpec": "RSA_4096" } }
+            } }"#,
             Status::PASS,
         ),
     ] {
-        assert_eq!(status_of(rules, input)?, expected);
+        assert_eq!(status_of(rules, input)?, expected, "{label}");
     }
 
     Ok(())
@@ -5911,6 +5921,7 @@ fn a_filtered_variable_defines_the_checked_resource_population() -> Result<()> {
     let checked = Resources.*[
         Type == "AWS::EC2::Volume"
         Metadata.guard.SuppressedRules not exists or
+        Metadata.guard.SuppressedRules empty or
         Metadata.guard.SuppressedRules.* != "VOLUMES_ARE_ENCRYPTED"
     ]
     rule r when %checked !empty {
@@ -5924,6 +5935,7 @@ fn a_filtered_variable_defines_the_checked_resource_population() -> Result<()> {
     let checked = Resources.*[
         Type == "AWS::EC2::Volume"
         Metadata.guard.SuppressedRules not exists or
+        Metadata.guard.SuppressedRules empty or
         Metadata.guard.SuppressedRules.* != "VOLUMES_ARE_ENCRYPTED"
     ]
     rule r when %checked !empty {
@@ -5935,6 +5947,40 @@ fn a_filtered_variable_defines_the_checked_resource_population() -> Result<()> {
 
     assert_eq!(status_of(filtered_variable, input)?, Status::PASS);
     assert_eq!(status_of(unscoped_type_block, input)?, Status::FAIL);
+
+    for (label, metadata, expected) in [
+        (
+            "empty suppression list",
+            r#"{"guard":{"SuppressedRules":[]}}"#,
+            Status::FAIL,
+        ),
+        (
+            "null suppression list",
+            r#"{"guard":{"SuppressedRules":null}}"#,
+            Status::FAIL,
+        ),
+        (
+            "different suppression",
+            r#"{"guard":{"SuppressedRules":["OTHER_RULE"]}}"#,
+            Status::FAIL,
+        ),
+        (
+            "matching suppression",
+            r#"{"guard":{"SuppressedRules":["VOLUMES_ARE_ENCRYPTED"]}}"#,
+            Status::SKIP,
+        ),
+    ] {
+        let input = format!(
+            r#"{{"Resources":{{"Volume":{{"Type":"AWS::EC2::Volume","Metadata":{metadata},"Properties":{{"Encrypted":false}}}}}}}}"#
+        );
+        assert_eq!(status_of(filtered_variable, &input)?, expected, "{label}");
+    }
+
+    let missing_properties = r#"{"Resources":{"Volume":{"Type":"AWS::EC2::Volume"}}}"#;
+    assert_eq!(
+        status_of(filtered_variable, missing_properties)?,
+        Status::FAIL
+    );
     Ok(())
 }
 

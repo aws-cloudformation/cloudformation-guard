@@ -52,6 +52,8 @@ pub(crate) unsafe fn convert_event<'input>(
             } else {
                 None
             },
+            start: sys.start_mark.index as usize,
+            end: sys.end_mark.index as usize,
         }),
         sys::YAML_SEQUENCE_START_EVENT => Event::SequenceStart(SequenceStart {
             anchor: optional_anchor(sys.data.sequence_start.anchor),
@@ -83,6 +85,8 @@ pub(crate) struct Scalar<'input> {
     pub value: Box<[u8]>,
     pub style: ScalarStyle,
     pub repr: Option<&'input [u8]>,
+    pub start: usize,
+    pub end: usize,
 }
 
 #[derive(Debug)]
@@ -131,6 +135,8 @@ impl<'input> Debug for Scalar<'input> {
             value,
             style,
             repr: _,
+            start: _,
+            end: _,
         } = self;
 
         struct LossySlice<'a>(&'a [u8]);
