@@ -44,6 +44,25 @@ fn test_rulegen() {
 }
 
 #[test]
+fn rulegen_uses_the_validation_yaml_boolean_schema() {
+    let data = r#"
+Resources:
+  NewVolume:
+    Type: AWS::EC2::Volume
+    Properties:
+      Encrypted: yes
+"#;
+
+    let mut writer = Writer::default();
+    let generated_rules = rulegen::parse_template_and_call_gen(data, &mut writer);
+
+    assert_eq!(
+        generated_rules["AWS::EC2::Volume"]["Encrypted"],
+        vec!["true".to_string()].into_iter().collect()
+    );
+}
+
+#[test]
 fn test_rulegen_no_properties() {
     let data = String::from(
         r#"

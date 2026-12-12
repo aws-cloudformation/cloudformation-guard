@@ -13,10 +13,13 @@ use crate::rules::eval_context::Messages;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    commands::{files::iterate_over, test::TestSpec, validate::OutputFormatType},
+    commands::{
+        files::iterate_over,
+        test::{parse_test_specs, TestSpec},
+        validate::OutputFormatType,
+    },
     rules::{
-        errors::Error, eval::eval_rules_file, eval_context, exprs::RulesFile,
-        path_value::PathAwareValue, Status,
+        eval::eval_rules_file, eval_context, exprs::RulesFile, path_value::PathAwareValue, Status,
     },
 };
 
@@ -224,20 +227,9 @@ impl<'reporter> StructuredTestReporter<'reporter> {
             time: 0,
         });
 
-        for specs in iterate_over(
-            self.data_test_files,
-            |data, path| match serde_yaml::from_str::<Vec<TestSpec>>(&data) {
-                Ok(spec) => Ok(spec),
-                Err(..) => match serde_json::from_str::<Vec<TestSpec>>(&data) {
-                    Ok(spec) => Ok(spec),
-                    Err(e) => Err(Error::ParseError(format!(
-                        "Unable to process data in file {}, Error {}",
-                        path.display(),
-                        e
-                    ))),
-                },
-            },
-        ) {
+        for specs in iterate_over(self.data_test_files, |data, path| {
+            parse_test_specs(&data, path)
+        }) {
             match specs {
                 Err(e) => {
                     return Ok(TestResult::Err(Err {
@@ -328,10 +320,9 @@ fn get_test_data(specs: Vec<TestSpec>) -> crate::rules::Result<Vec<TestData>> {
              input,
              expectations,
          }| {
-            let root = PathAwareValue::try_from(input)?;
             acc.push(TestData {
                 name: name.unwrap_or_default(),
-                path_value: Rc::new(root),
+                path_value: Rc::new(input),
                 expectations,
             });
 

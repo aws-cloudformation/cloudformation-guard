@@ -1,9 +1,10 @@
+use std::convert::{TryFrom, TryInto};
 use std::fs;
 use std::process;
 
 use crate::commands::Executable;
 use crate::commands::SUCCESS_STATUS_CODE;
-use crate::rules::Result;
+use crate::rules::{path_value::PathAwareValue, Result};
 use crate::utils::reader::Reader;
 use crate::utils::writer::Writer;
 use clap::Args;
@@ -51,12 +52,19 @@ impl Executable for Rulegen {
     }
 }
 
+fn parse_template(template_contents: &str) -> Result<HashMap<String, Value>> {
+    let marked_template = crate::rules::values::read_from(template_contents)?;
+    let path_aware_template = PathAwareValue::try_from(marked_template)?;
+    let (_, json_template): (String, Value) = (&path_aware_template).try_into()?;
+    Ok(serde_json::from_value(json_template)?)
+}
+
 pub fn parse_template_and_call_gen(
     template_contents: &str,
     writer: &mut Writer,
 ) -> HashMap<String, HashMap<String, HashSet<String>>> {
-    let cfn_template: HashMap<String, Value> = match serde_yaml::from_str(template_contents) {
-        Ok(s) => s,
+    let cfn_template = match parse_template(template_contents) {
+        Ok(template) => template,
         Err(e) => {
             writer
                 .write_err(format!("Parsing error handling template file, Error = {e}"))

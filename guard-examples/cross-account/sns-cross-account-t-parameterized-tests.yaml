@@ -66,6 +66,46 @@
     rules:
       check_sns_topic_cross_account: PASS
 
+- name: Mixed-case source account key with an allowed account, PASS
+  input:
+    Resources:
+      snsPolicy:
+        Type: AWS::SNS::TopicPolicy
+        Properties:
+          PolicyDocument:
+            Statement:
+              - Effect: Allow
+                Principal:
+                  Service: s3.amazonaws.com
+                Action: sns:Publish
+                Resource: arn:aws:sns:us-east-2:111122223333:MyTopic
+                Condition:
+                  StringEquals:
+                    aWs:sOuRcEaCcOuNt: "444455556666"
+  expectations:
+    rules:
+      check_sns_topic_cross_account: PASS
+
+- name: Uppercase source ARN key with an unapproved account, FAIL
+  input:
+    Resources:
+      snsPolicy:
+        Type: AWS::SNS::TopicPolicy
+        Properties:
+          PolicyDocument:
+            Statement:
+              - Effect: Allow
+                Principal:
+                  Service: s3.amazonaws.com
+                Action: sns:Publish
+                Resource: arn:aws:sns:us-east-2:111122223333:MyTopic
+                Condition:
+                  ArnEquals:
+                    AWS:SOURCEARN: arn:aws:s3:::666677778888-source
+  expectations:
+    rules:
+      check_sns_topic_cross_account: FAIL
+
 - name: Accesse via an AWS service, FAIL expected as no Condition was specified to narrow
   input:
     Resources:

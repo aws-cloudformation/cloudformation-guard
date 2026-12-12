@@ -58,6 +58,13 @@ impl Loader {
         }
     }
 
+    fn expects_mapping_key(&self) -> bool {
+        self.last_container_index.last().is_some_and(|index| {
+            matches!(self.stack.get(*index), Some(MarkedValue::Map(..)))
+                && (self.stack.len() - index - 1) % 2 == 0
+        })
+    }
+
     fn handle_scalar_event(&mut self, event: Scalar, location: Location) {
         let Scalar {
             tag, value, style, ..
@@ -67,7 +74,9 @@ impl Loader {
             Err(_) => "".to_string(),
         };
 
-        let path_value = if let Some(tag) = tag {
+        let path_value = if self.expects_mapping_key() && parse_bool(&val).is_some() {
+            MarkedValue::String(val, location)
+        } else if let Some(tag) = tag {
             let handle = tag.get_handle();
             let suffix = tag.get_suffix(handle.len());
 

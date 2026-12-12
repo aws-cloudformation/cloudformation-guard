@@ -213,6 +213,26 @@ output.json
 JSON input. If the command doesn't work with this option, try running it without this configuration override. Your current
 AWS CLI version may have this configuration set to the required value.
 
+### YAML templates and multiline rule files
+
+Create the Lambda payload from the files instead of escaping their newlines by hand. The following command reads a YAML template and a multiline Guard rules file as JSON strings:
+
+```bash
+jq --null-input \
+  --rawfile data template.yaml \
+  --rawfile rules policy.guard \
+  '{data: $data, rules: [$rules], verbose: false}' \
+  > payload.json
+
+aws lambda invoke \
+  --function-name "$LAMBDA_FUNCTION_NAME" \
+  --cli-binary-format raw-in-base64-out \
+  --payload fileb://payload.json \
+  output.json
+```
+
+The `data` field remains a string containing the YAML document, and each entry in `rules` remains a string containing one complete rules file.
+
 ## FAQs
 
 **Q: How do I troubleshoot a lambda call returning an opaque error message like:**

@@ -4252,6 +4252,39 @@ fn negation_on_a_parameterized_rule_call_is_honored() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn non_negated_parameterized_assertion_preserves_skip() -> Result<()> {
+    let rules = r###"
+    rule relevant(expected_type) {
+        Resources.*[Type == %expected_type].Properties.Name == "expected"
+    }
+
+    rule positive_call {
+        relevant("AWS::Nonexistent::Type")
+    }
+
+    rule negated_call {
+        not relevant("AWS::Nonexistent::Type")
+    }
+    "###;
+
+    let input = r#"
+    {
+        Resources: {
+            bucket: {
+                Type: "AWS::S3::Bucket",
+                Properties: { Name: "actual" }
+            }
+        }
+    }
+    "#;
+
+    assert_eq!(rule_status_in(rules, input, "positive_call")?, Status::SKIP);
+    assert_eq!(rule_status_in(rules, input, "negated_call")?, Status::FAIL);
+
+    Ok(())
+}
+
 /// `EMPTY` on a lone variable asks about the value, not about whether the query resolved.
 ///
 /// The shortcut that answers `EMPTY` without projecting the query tested `res.is_null()`. Null is
@@ -5784,6 +5817,55 @@ fn a_type_block_condition_is_evaluated_against_each_resource() -> Result<()> {
         );
     }
 
+    Ok(())
+}
+
+#[test]
+fn a_filtered_variable_defines_the_checked_resource_population() -> Result<()> {
+    let input = r#"
+    {
+        Resources: {
+            checked: {
+                Type: "AWS::EC2::Volume",
+                Properties: { Encrypted: true }
+            },
+            suppressed: {
+                Type: "AWS::EC2::Volume",
+                Metadata: { guard: { SuppressedRules: ["VOLUMES_ARE_ENCRYPTED"] } },
+                Properties: { Encrypted: false }
+            }
+        }
+    }
+    "#;
+
+    let filtered_variable = r###"
+    let checked = Resources.*[
+        Type == "AWS::EC2::Volume"
+        Metadata.guard.SuppressedRules not exists or
+        Metadata.guard.SuppressedRules.* != "VOLUMES_ARE_ENCRYPTED"
+    ]
+    rule r when %checked !empty {
+        %checked {
+            Properties.Encrypted == true
+        }
+    }
+    "###;
+
+    let unscoped_type_block = r###"
+    let checked = Resources.*[
+        Type == "AWS::EC2::Volume"
+        Metadata.guard.SuppressedRules not exists or
+        Metadata.guard.SuppressedRules.* != "VOLUMES_ARE_ENCRYPTED"
+    ]
+    rule r when %checked !empty {
+        AWS::EC2::Volume {
+            Properties.Encrypted == true
+        }
+    }
+    "###;
+
+    assert_eq!(status_of(filtered_variable, input)?, Status::PASS);
+    assert_eq!(status_of(unscoped_type_block, input)?, Status::FAIL);
     Ok(())
 }
 

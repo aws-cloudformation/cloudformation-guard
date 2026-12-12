@@ -27,19 +27,14 @@ pub fn validate_and_return_json(
     rules: ValidateInput,
     verbose: bool,
 ) -> Result<String> {
-    let path_value = match serde_json::from_str::<serde_json::Value>(data.content) {
-        Ok(value) => PathAwareValue::try_from(value),
-        Err(_) => {
-            let value = serde_yaml::from_str::<serde_yaml::Value>(data.content)?;
-            PathAwareValue::try_from(value)
-        }
-    }
-    .map_err(|e| {
-        Error::ParseError(format!(
-            "Unable to process data in file {}, Error {e},",
-            data.file_name,
-        ))
-    })?;
+    let path_value = crate::rules::values::read_from(data.content)
+        .and_then(PathAwareValue::try_from)
+        .map_err(|e| {
+            Error::ParseError(format!(
+                "Unable to process data in file {}, Error {e},",
+                data.file_name,
+            ))
+        })?;
 
     let input_data = DataFile {
         content: "".to_string(), // not used later
@@ -84,4 +79,28 @@ pub fn validate_and_return_json(
         Ok(None) => Ok(String::default()),
         Err(e) => Err(Error::ParseError(e.to_string())),
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn library_validation_uses_the_cli_yaml_boolean_schema() -> Result<()> {
+        let output = validate_and_return_json(
+            ValidateInput {
+                content: "value: yes\n",
+                file_name: "data.yaml",
+            },
+            ValidateInput {
+                content: "rule check { value == true }\n",
+                file_name: "rules.guard",
+            },
+            true,
+        )?;
+
+        let report: serde_json::Value = serde_json::from_str(&output)?;
+        assert_eq!(report["container"]["FileCheck"]["status"], "PASS");
+        Ok(())
+    }
 }

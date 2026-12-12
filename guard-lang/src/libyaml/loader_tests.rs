@@ -79,6 +79,25 @@ fn test_handle_bool_happy_path(
 }
 
 #[rstest::rstest]
+#[case("Y")]
+#[case("on")]
+#[case("OFF")]
+fn yaml_boolean_spellings_remain_string_mapping_keys(#[case] key: &str) -> Result<()> {
+    let docs = format!("{key}: 1");
+
+    let mut loader = Loader::new();
+    match loader.load(docs)? {
+        MarkedValue::Map(map, ..) => {
+            let ((loaded_key, _), _) = map.first().unwrap();
+            assert_eq!(loaded_key, key);
+        }
+        _ => unreachable!("this isn't possible"),
+    }
+
+    Ok(())
+}
+
+#[rstest::rstest]
 #[case::mixed_case("tRUE")]
 #[case::not_a_bool("maybe")]
 fn test_handle_bool_invalid_spelling_with_tag_loads_as_string(#[case] arg: &str) -> Result<()> {

@@ -45,9 +45,9 @@ rule sns_cross_account_only_allowed_accounts {
                         %expected_conditions not empty 
 
                         # 
-                        # Then extract values against these (aws|AWS):[sS]ourceAccount, (aws|AWS):[sS]ourceOwner, (aws|AWS):[sS]ource(Arn|ARN)
+                        # Then extract the case-insensitive IAM source condition keys.
                         # 
-                        let source_accounts = %expected_conditions[ keys == /(aws|AWS):[sS]ource(Account|Owner|Arn|ARN)/ ]
+                        let source_accounts = %expected_conditions[ keys == /(?i)^aws:Source(Account|Owner|Arn)$/ ]
 
                         # 
                         # It is an error to not specify this. Ensure the ones specified match allowed accounts

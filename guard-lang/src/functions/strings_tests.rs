@@ -52,6 +52,29 @@ fn test_json_parse() -> crate::Result<()> {
 }
 
 #[test]
+fn json_parse_uses_the_shared_yaml_scalar_schema() -> crate::Result<()> {
+    let input = QueryResult::Resolved(Rc::new(PathAwareValue::String((
+        Path::root(),
+        "unquoted: yes\nquoted: \"yes\"\n".to_string(),
+    ))));
+
+    let parsed = json_parse(&[input])?;
+    let PathAwareValue::Map((_, values)) = parsed[0].as_ref().unwrap() else {
+        panic!("expected a parsed map")
+    };
+
+    assert!(matches!(
+        values.values.get("unquoted"),
+        Some(PathAwareValue::Bool((_, true)))
+    ));
+    assert!(matches!(
+        values.values.get("quoted"),
+        Some(PathAwareValue::String((_, value))) if value == "yes"
+    ));
+    Ok(())
+}
+
+#[test]
 fn test_regex_replace() -> crate::Result<()> {
     let value_str = r#"
     Resources:
