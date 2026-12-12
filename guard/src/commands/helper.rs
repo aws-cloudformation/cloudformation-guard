@@ -86,6 +86,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn library_validation_rejects_empty_yaml_without_panicking() {
+        let result = validate_and_return_json(
+            ValidateInput {
+                content: "",
+                file_name: "data.yaml",
+            },
+            ValidateInput {
+                content: "let ec2 = []",
+                file_name: "rules.guard",
+            },
+            false,
+        );
+
+        assert!(matches!(
+            result,
+            Err(Error::ParseError(message)) if message.contains("Unable to parse an empty YAML document")
+        ));
+    }
+
+    #[test]
     fn library_validation_uses_the_cli_yaml_boolean_schema() -> Result<()> {
         let output = validate_and_return_json(
             ValidateInput {

@@ -2215,9 +2215,23 @@ pub(crate) fn eval_parameterized_rule_call<'value, 'loc: 'value>(
     // it fails the gate and silently disarms the block it guards.
     let status = eval_rule(&param_rule.rule, &mut eval, role)?;
 
-    // A positive parameterized call has historically propagated SKIP to its caller. Published
-    // rules use that behavior to make a reusable check inapplicable after its internal filter
-    // selects nothing. Preserve that contract while still applying negation and gate semantics.
+    // Apply the clause-level negation of the *call*. The parser accepts and stores a
+    // leading `not` on a parameterized invocation (`not is_relevant("x")`) exactly as
+    // it does for a plain named-rule reference, but this arm used to return the
+    // invoked rule's status unchanged, so the `not` was silently discarded and
+    // `not r(...)` behaved identically to `r(...)`.
+    //
+    // Mirrors eval_guard_named_clause so both spellings agree: PASS inverts to FAIL
+    // under negation, a SKIPped rule fails closed wherever the reference is an
+    // assertion, and otherwise the negation flips the outcome.
+    //
+    // The fail-closed arm has no negation guard, so it covers both polarities, and for a
+    // plain `r(...)` that is a change in outcome rather than a fix to the negation: main
+    // returned the invoked rule's SKIP and exited 0, this returns FAIL and exits 19. That
+    // is deliberate -- a rule body asserting `r(...)` claims that `r` holds, and a rule
+    // that never ran is not evidence that it does -- but it is the arm to look at first if
+    // a ruleset starts failing on a rule it used to skip. Gate references are unaffected;
+    // they take the SKIP arm below.
     Ok(match status {
         Status::PASS => {
             if call_rule.named_rule.negation {
@@ -2226,8 +2240,28 @@ pub(crate) fn eval_parameterized_rule_call<'value, 'loc: 'value>(
                 Status::PASS
             }
         }
-        Status::SKIP if !call_rule.named_rule.negation => Status::SKIP,
+
         Status::SKIP if role.is_strict() => Status::FAIL,
+
+        // A gate whose invoked rule did not apply stays SKIP rather than falling into the
+        // `_` arm below, which would turn a non-negated call into FAIL.
+        //
+        // Both are non-PASS, so with a single condition the two are indistinguishable --
+        // `eval_rule` drops the guarded body either way. The difference shows up with more
+        // than one condition: `eval_conjunction_clauses` absorbs SKIP (`Status::SKIP => {}`)
+        // but counts a FAIL, so one inapplicable gate condition returning FAIL poisons the
+        // whole `when` and drops a body that the remaining conditions would have enforced.
+        //
+        // That is exactly what `ClauseRole::Gate` is documented to prevent -- "the block it
+        // guards is still decided by the remaining conditions" -- so returning FAIL here
+        // defeated the role propagation this branch added for parameterized calls.
+        //
+        // Negated calls keep falling through, and for a gate the PASS the `_` arm returns is the
+        // intended outcome: `when not r(...)` opens the gate when `r` did not apply. A negated
+        // assertion never reaches that arm, because the `role.is_strict()` arm above already failed
+        // it closed. Same reasoning, and the same arm order, as `eval_guard_named_clause`.
+        Status::SKIP if !call_rule.named_rule.negation => Status::SKIP,
+
         _ => {
             if call_rule.named_rule.negation {
                 Status::PASS

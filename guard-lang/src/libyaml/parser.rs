@@ -52,11 +52,11 @@ impl<'input> Parser<'input> {
             if sys::yaml_parser_parse(parser, event).fail {
                 return Err(Error::ParseError("error parsing file".to_string()));
             }
-            let ret = convert_event(&*event, &(*self.pin.ptr).input);
+            let converted = convert_event(&*event, &(*self.pin.ptr).input);
             let location = system_mark_to_location((*event).start_mark);
 
             sys::yaml_event_delete(event);
-            Ok((ret, location))
+            converted.map(|event| (event, location))
         }
     }
 }

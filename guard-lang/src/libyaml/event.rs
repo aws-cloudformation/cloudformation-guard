@@ -1,4 +1,7 @@
-use crate::libyaml::{cstr, cstr::CStr, tag::Tag};
+use crate::{
+    errors::Error,
+    libyaml::{cstr, cstr::CStr, tag::Tag},
+};
 use std::{borrow::Cow, fmt, fmt::Debug, ptr::NonNull, slice};
 #[allow(clippy::unsafe_removed_from_name)]
 use unsafe_libyaml as sys;
@@ -22,8 +25,8 @@ pub(crate) enum Event<'input> {
 pub(crate) unsafe fn convert_event<'input>(
     sys: &sys::yaml_event_t,
     input: &Cow<'input, [u8]>,
-) -> Event<'input> {
-    match sys.type_ {
+) -> crate::Result<Event<'input>> {
+    Ok(match sys.type_ {
         sys::YAML_STREAM_START_EVENT => Event::StreamStart,
         sys::YAML_STREAM_END_EVENT => Event::StreamEnd,
         sys::YAML_DOCUMENT_START_EVENT => Event::DocumentStart,
@@ -60,8 +63,17 @@ pub(crate) unsafe fn convert_event<'input>(
             tag: optional_tag(sys.data.mapping_start.tag),
         }),
         sys::YAML_MAPPING_END_EVENT => Event::MappingEnd,
-        _ => unimplemented!(),
-    }
+        sys::YAML_NO_EVENT => {
+            return Err(Error::ParseError(
+                "YAML parser produced no event".to_string(),
+            ))
+        }
+        _ => {
+            return Err(Error::ParseError(
+                "YAML parser produced an unknown event".to_string(),
+            ))
+        }
+    })
 }
 
 #[allow(dead_code)]

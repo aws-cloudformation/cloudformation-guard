@@ -4253,7 +4253,7 @@ fn negation_on_a_parameterized_rule_call_is_honored() -> Result<()> {
 }
 
 #[test]
-fn non_negated_parameterized_assertion_preserves_skip() -> Result<()> {
+fn parameterized_assertions_fail_if_the_called_rule_skips() -> Result<()> {
     let rules = r###"
     rule relevant(expected_type) {
         Resources.*[Type == %expected_type].Properties.Name == "expected"
@@ -4279,8 +4279,77 @@ fn non_negated_parameterized_assertion_preserves_skip() -> Result<()> {
     }
     "#;
 
-    assert_eq!(rule_status_in(rules, input, "positive_call")?, Status::SKIP);
+    assert_eq!(rule_status_in(rules, input, "positive_call")?, Status::FAIL);
     assert_eq!(rule_status_in(rules, input, "negated_call")?, Status::FAIL);
+
+    Ok(())
+}
+
+#[test]
+fn applicability_filter_produces_the_expected_kms_rule_status() -> Result<()> {
+    let rules = r###"
+    let kms_keys = Resources.*[Type == "AWS::KMS::Key"]
+    let kms_key_properties = %kms_keys.Properties
+    let applicable_kms_keys = %kms_key_properties[
+        KeyUsage not exists or
+        KeyUsage == "ENCRYPT_DECRYPT"
+
+        KeySpec exists
+        KeySpec == /^RSA_/
+    ]
+
+    rule kms_asymmetric_rsa_keyspec_check when %kms_keys !empty
+                                               %applicable_kms_keys !empty {
+        %applicable_kms_keys {
+            KeySpec not in ["RSA_2048"]
+        }
+    }
+    "###;
+
+    for (input, expected) in [
+        (r#"{ "Resources": {} }"#, Status::SKIP),
+        (
+            r#"{
+                "Resources": {
+                    "Key": {
+                        "Type": "AWS::KMS::Key",
+                        "Properties": { "KeyUsage": "ENCRYPT_DECRYPT" }
+                    }
+                }
+            }"#,
+            Status::SKIP,
+        ),
+        (
+            r#"{
+                "Resources": {
+                    "Key": {
+                        "Type": "AWS::KMS::Key",
+                        "Properties": {
+                            "KeyUsage": "ENCRYPT_DECRYPT",
+                            "KeySpec": "RSA_2048"
+                        }
+                    }
+                }
+            }"#,
+            Status::FAIL,
+        ),
+        (
+            r#"{
+                "Resources": {
+                    "Key": {
+                        "Type": "AWS::KMS::Key",
+                        "Properties": {
+                            "KeyUsage": "ENCRYPT_DECRYPT",
+                            "KeySpec": "RSA_4096"
+                        }
+                    }
+                }
+            }"#,
+            Status::PASS,
+        ),
+    ] {
+        assert_eq!(status_of(rules, input)?, expected);
+    }
 
     Ok(())
 }

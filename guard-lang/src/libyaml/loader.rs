@@ -34,7 +34,12 @@ impl Loader {
             let (event, location) = parser.next()?;
             {
                 match event {
-                    Event::StreamStart | Event::StreamEnd | Event::DocumentStart => {}
+                    Event::StreamStart | Event::DocumentStart => {}
+                    Event::StreamEnd => {
+                        return Err(Error::ParseError(
+                            "Unable to parse an empty YAML document".to_string(),
+                        ))
+                    }
                     Event::DocumentEnd => {
                         self.documents.push(self.stack.pop().unwrap());
                         self.stack.clear();

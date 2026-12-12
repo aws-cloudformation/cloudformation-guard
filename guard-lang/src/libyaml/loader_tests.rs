@@ -29,6 +29,17 @@ fn yaml_loader() -> Result<()> {
 }
 
 #[rstest::rstest]
+#[case("")]
+#[case("   \n")]
+fn empty_yaml_document_returns_a_parse_error(#[case] document: &str) {
+    let mut loader = Loader::new();
+    assert!(matches!(
+        loader.load(document.to_string()),
+        Err(Error::ParseError(message)) if message == "Unable to parse an empty YAML document"
+    ));
+}
+
+#[rstest::rstest]
 #[case::standard_lowercase_true("true", true)]
 #[case::standard_capitalized_true("True", true)]
 #[case::standard_uppercase_true("TRUE", true)]
