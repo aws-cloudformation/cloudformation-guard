@@ -51,6 +51,9 @@ Resources:
     Type: AWS::EC2::Volume
     Properties:
       Encrypted: yes
+      Explicit: !!bool YES
+      Holder: &flag yes
+      *flag: 1
       Name: "yes"
 "#;
 
@@ -60,6 +63,18 @@ Resources:
     assert_eq!(
         generated_rules["AWS::EC2::Volume"]["Encrypted"],
         vec!["true".to_string()].into_iter().collect()
+    );
+    assert_eq!(
+        generated_rules["AWS::EC2::Volume"]["Explicit"],
+        vec!["true".to_string()].into_iter().collect()
+    );
+    assert_eq!(
+        generated_rules["AWS::EC2::Volume"]["Holder"],
+        vec!["true".to_string()].into_iter().collect()
+    );
+    assert_eq!(
+        generated_rules["AWS::EC2::Volume"]["yes"],
+        vec!["1".to_string()].into_iter().collect()
     );
     assert_eq!(
         generated_rules["AWS::EC2::Volume"]["Name"],

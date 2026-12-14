@@ -492,6 +492,7 @@ fn normalize_yaml_booleans_changes_only_plain_scalar_values() -> Result<()> {
 quoted: "yes"
 on: off
 tagged: !!str yes
+explicit: !!bool YES
 literal: |
   yes
 octal: 0o12
@@ -500,6 +501,8 @@ empty:
 infinity: .inf
 nullish: nUlL
 custom: !Custom 123
+holder: &key yes
+*key: 1
 anchored: &flag ON
 aliased: *flag
 ---
@@ -509,6 +512,7 @@ second: NO
 quoted: "yes"
 on: false
 tagged: !!str yes
+explicit: !!bool true
 literal: |
   yes
 octal: 0o12
@@ -517,6 +521,8 @@ empty:
 infinity: .inf
 nullish: nUlL
 custom: !Custom 123
+holder: &key true
+"yes": 1
 anchored: &flag true
 aliased: *flag
 ---

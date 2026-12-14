@@ -13,7 +13,7 @@ pub(crate) enum Event<'input> {
     DocumentStart,
     DocumentEnd,
     #[allow(dead_code)]
-    Alias(Anchor),
+    Alias(Anchor, usize, usize),
     Scalar(Scalar<'input>),
     SequenceStart(SequenceStart),
     SequenceEnd,
@@ -31,7 +31,11 @@ pub(crate) unsafe fn convert_event<'input>(
         sys::YAML_STREAM_END_EVENT => Event::StreamEnd,
         sys::YAML_DOCUMENT_START_EVENT => Event::DocumentStart,
         sys::YAML_DOCUMENT_END_EVENT => Event::DocumentEnd,
-        sys::YAML_ALIAS_EVENT => Event::Alias(optional_anchor(sys.data.alias.anchor).unwrap()),
+        sys::YAML_ALIAS_EVENT => Event::Alias(
+            optional_anchor(sys.data.alias.anchor).unwrap(),
+            sys.start_mark.index as usize,
+            sys.end_mark.index as usize,
+        ),
         sys::YAML_SCALAR_EVENT => Event::Scalar(Scalar {
             anchor: optional_anchor(sys.data.scalar.anchor),
             tag: optional_tag(sys.data.scalar.tag),
@@ -105,6 +109,12 @@ pub(crate) struct MappingStart {
 
 #[derive(Ord, PartialOrd, Eq, PartialEq)]
 pub(crate) struct Anchor(Box<[u8]>);
+
+impl Anchor {
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub(crate) enum ScalarStyle {

@@ -53,7 +53,7 @@ impl Loader {
                     }
                     Event::SequenceEnd => self.handle_sequence_end(),
                     Event::Scalar(scalar) => self.handle_scalar_event(scalar, location),
-                    Event::Alias(_) => {
+                    Event::Alias(..) => {
                         return Err(Error::ParseError(String::from(
                             "Guard does not currently support aliases",
                         )))

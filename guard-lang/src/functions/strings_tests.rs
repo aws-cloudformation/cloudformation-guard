@@ -55,7 +55,8 @@ fn test_json_parse() -> crate::Result<()> {
 fn json_parse_uses_the_shared_yaml_scalar_schema() -> crate::Result<()> {
     let input = QueryResult::Resolved(Rc::new(PathAwareValue::String((
         Path::root(),
-        "unquoted: yes\nquoted: \"yes\"\n".to_string(),
+        "unquoted: yes\nquoted: \"yes\"\nexplicit: !!bool YES\nholder: &flag yes\n*flag: 1\n"
+            .to_string(),
     ))));
 
     let parsed = json_parse(&[input])?;
@@ -70,6 +71,18 @@ fn json_parse_uses_the_shared_yaml_scalar_schema() -> crate::Result<()> {
     assert!(matches!(
         values.values.get("quoted"),
         Some(PathAwareValue::String((_, value))) if value == "yes"
+    ));
+    assert!(matches!(
+        values.values.get("explicit"),
+        Some(PathAwareValue::Bool((_, true)))
+    ));
+    assert!(matches!(
+        values.values.get("holder"),
+        Some(PathAwareValue::Bool((_, true)))
+    ));
+    assert!(matches!(
+        values.values.get("yes"),
+        Some(PathAwareValue::Int((_, 1)))
     ));
     Ok(())
 }

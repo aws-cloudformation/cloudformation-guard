@@ -512,28 +512,46 @@ pub struct TestSpec {
 }
 
 pub(crate) fn parse_test_specs(data: &str, path: &Path) -> Result<Vec<TestSpec>> {
-    match serde_yaml::from_str::<Vec<TestSpec>>(data) {
-        Ok(mut specs) => {
-            if let Ok(std::borrow::Cow::Owned(normalized)) =
-                crate::rules::values::normalize_yaml_booleans(data)
-            {
-                if let Ok(normalized_specs) = serde_yaml::from_str::<Vec<TestSpec>>(&normalized) {
-                    if normalized_specs.len() == specs.len() {
-                        for (spec, normalized_spec) in specs.iter_mut().zip(normalized_specs) {
-                            spec.input = normalized_spec.input;
-                        }
-                    }
-                }
+    let json_error = match serde_json::from_str::<Vec<TestSpec>>(data) {
+        Ok(specs) => return Ok(specs),
+        Err(error) => error,
+    };
+    let yaml_specs = serde_yaml::from_str::<Vec<TestSpec>>(data);
+    let normalized = match crate::rules::values::normalize_yaml_booleans(data) {
+        Ok(std::borrow::Cow::Owned(normalized)) => Some(normalized),
+        _ => None,
+    };
+
+    match (yaml_specs, normalized) {
+        (Ok(specs), None) => Ok(specs),
+        (Ok(specs), Some(normalized)) => {
+            let Ok(mut normalized_specs) = serde_yaml::from_str::<Vec<TestSpec>>(&normalized)
+            else {
+                return Ok(specs);
+            };
+            if normalized_specs.len() != specs.len() {
+                return Ok(specs);
             }
-            Ok(specs)
+            for (normalized_spec, spec) in normalized_specs.iter_mut().zip(specs) {
+                normalized_spec.name = spec.name;
+                normalized_spec.expectations = spec.expectations;
+            }
+            Ok(normalized_specs)
         }
-        Err(_) => serde_json::from_str::<Vec<TestSpec>>(data).map_err(|error| {
-            Error::ParseError(format!(
-                "Unable to process data in file {}, Error {},",
-                path.display(),
-                error
-            ))
-        }),
+        (Err(_), Some(normalized)) => {
+            serde_yaml::from_str::<Vec<TestSpec>>(&normalized).map_err(|_| {
+                Error::ParseError(format!(
+                    "Unable to process data in file {}, Error {},",
+                    path.display(),
+                    json_error
+                ))
+            })
+        }
+        (Err(_), None) => Err(Error::ParseError(format!(
+            "Unable to process data in file {}, Error {},",
+            path.display(),
+            json_error
+        ))),
     }
 }
 
@@ -663,6 +681,9 @@ mod test_spec_parser_tests {
   input:
     unquoted: yes
     quoted: "yes"
+    explicit: !!bool YES
+    holder: &flag yes
+    *flag: 1
     Y: 1
   expectations:
     rules:
@@ -674,6 +695,9 @@ mod test_spec_parser_tests {
 
         assert_eq!(input["unquoted"], serde_json::json!(true));
         assert_eq!(input["quoted"], serde_json::json!("yes"));
+        assert_eq!(input["explicit"], serde_json::json!(true));
+        assert_eq!(input["holder"], serde_json::json!(true));
+        assert_eq!(input["yes"], serde_json::json!(1));
         assert_eq!(input["Y"], serde_json::json!(1));
         Ok(())
     }

@@ -221,11 +221,11 @@ mod tests {
     fn library_validation_uses_the_cli_yaml_boolean_schema() -> Result<()> {
         let output = validate_and_return_json(
             ValidateInput {
-                content: "value: yes\n",
+                content: "value: yes\nexplicit: !!bool YES\nholder: &flag yes\n*flag: 1\n",
                 file_name: "data.yaml",
             },
             ValidateInput {
-                content: "rule check { value == true }\n",
+                content: "rule check { value == true explicit == true holder == true yes == 1 }\n",
                 file_name: "rules.guard",
             },
             true,
