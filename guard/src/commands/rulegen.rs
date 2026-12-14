@@ -51,12 +51,18 @@ impl Executable for Rulegen {
     }
 }
 
+fn parse_template(template_contents: &str) -> Result<HashMap<String, Value>> {
+    let normalized = crate::rules::values::normalize_yaml_booleans(template_contents)
+        .unwrap_or(std::borrow::Cow::Borrowed(template_contents));
+    Ok(serde_yaml::from_str(&normalized)?)
+}
+
 pub fn parse_template_and_call_gen(
     template_contents: &str,
     writer: &mut Writer,
 ) -> HashMap<String, HashMap<String, HashSet<String>>> {
-    let cfn_template: HashMap<String, Value> = match serde_yaml::from_str(template_contents) {
-        Ok(s) => s,
+    let cfn_template = match parse_template(template_contents) {
+        Ok(template) => template,
         Err(e) => {
             writer
                 .write_err(format!("Parsing error handling template file, Error = {e}"))

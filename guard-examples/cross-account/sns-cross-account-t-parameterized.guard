@@ -14,7 +14,7 @@ rule check_aws_specified(principals) {
 rule check_via_aws_service(statement) {
     when %statement.Principal.Service exists {
         %statement.Condition[ keys == /String(Equals|Like)|Arn(Equals|Like)/ ] not empty {
-            let source_accounts = this[ keys == /(aws|AWS):[sS]ource(Account|Owner|Arn|ARN)/ ]
+            let source_accounts = this[ keys == /(?i)^aws:Source(Account|Owner|Arn)$/ ]
             %source_accounts in %allowed
         }
     }

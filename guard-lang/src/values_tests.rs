@@ -485,3 +485,50 @@ Resources:
     println!("{:?}", path_value);
     Ok(())
 }
+
+#[test]
+fn normalize_yaml_booleans_changes_only_plain_scalar_values() -> Result<()> {
+    let input = r#"plain: yes
+quoted: "yes"
+on: off
+tagged: !!str yes
+explicit: !!bool YES
+literal: |
+  yes
+octal: 0o12
+hex: 0x1F
+empty:
+infinity: .inf
+nullish: nUlL
+custom: !Custom 123
+holder: &key yes
+*key: 1
+anchored: &flag ON
+aliased: *flag
+---
+second: NO
+"#;
+    let expected = r#"plain: true
+quoted: "yes"
+on: false
+tagged: !!str yes
+explicit: !!bool true
+literal: |
+  yes
+octal: 0o12
+hex: 0x1F
+empty:
+infinity: .inf
+nullish: nUlL
+custom: !Custom 123
+holder: &key true
+"yes": 1
+anchored: &flag true
+aliased: *flag
+---
+second: false
+"#;
+
+    assert_eq!(super::normalize_yaml_booleans(input)?.as_ref(), expected);
+    Ok(())
+}

@@ -500,4 +500,25 @@ rule rule_name_E when rule_name_D {
 }
 ```
 
+A rule reference inside another rule's body is an assertion, including a parameterized call such as `check(%resources)`. If the referenced rule reports `SKIP`, the assertion fails because the referenced check did not run. This is different from a rule reference in a `when` condition, where `SKIP` means the condition did not apply.
+
+When an empty selection is expected, express applicability on the outer rule and evaluate the filtered values directly:
+
+```
+let rsa_encryption_keys = Resources.*[
+    Type == 'AWS::KMS::Key'
+    Properties.KeyUsage not exists or
+    Properties.KeyUsage == 'ENCRYPT_DECRYPT'
+
+    Properties.KeySpec exists
+    Properties.KeySpec == /^RSA_/
+]
+
+rule kms_asymmetric_rsa_keyspec_check when %rsa_encryption_keys !empty {
+    %rsa_encryption_keys.Properties {
+        KeySpec not in ['RSA_2048']
+    }
+}
+```
+
 The above styles of compositions will be discussed in-depth in the [Guard: Complex Composition](COMPLEX_COMPOSITION.md) document.

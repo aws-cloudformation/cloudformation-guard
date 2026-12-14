@@ -1,4 +1,7 @@
-use crate::libyaml::{cstr, cstr::CStr, tag::Tag};
+use crate::{
+    errors::Error,
+    libyaml::{cstr, cstr::CStr, tag::Tag},
+};
 use std::{borrow::Cow, fmt, fmt::Debug, ptr::NonNull, slice};
 #[allow(clippy::unsafe_removed_from_name)]
 use unsafe_libyaml as sys;
@@ -10,7 +13,7 @@ pub(crate) enum Event<'input> {
     DocumentStart,
     DocumentEnd,
     #[allow(dead_code)]
-    Alias(Anchor),
+    Alias(Anchor, usize, usize),
     Scalar(Scalar<'input>),
     SequenceStart(SequenceStart),
     SequenceEnd,
@@ -22,13 +25,17 @@ pub(crate) enum Event<'input> {
 pub(crate) unsafe fn convert_event<'input>(
     sys: &sys::yaml_event_t,
     input: &Cow<'input, [u8]>,
-) -> Event<'input> {
-    match sys.type_ {
+) -> crate::Result<Event<'input>> {
+    Ok(match sys.type_ {
         sys::YAML_STREAM_START_EVENT => Event::StreamStart,
         sys::YAML_STREAM_END_EVENT => Event::StreamEnd,
         sys::YAML_DOCUMENT_START_EVENT => Event::DocumentStart,
         sys::YAML_DOCUMENT_END_EVENT => Event::DocumentEnd,
-        sys::YAML_ALIAS_EVENT => Event::Alias(optional_anchor(sys.data.alias.anchor).unwrap()),
+        sys::YAML_ALIAS_EVENT => Event::Alias(
+            optional_anchor(sys.data.alias.anchor).unwrap(),
+            sys.start_mark.index as usize,
+            sys.end_mark.index as usize,
+        ),
         sys::YAML_SCALAR_EVENT => Event::Scalar(Scalar {
             anchor: optional_anchor(sys.data.scalar.anchor),
             tag: optional_tag(sys.data.scalar.tag),
@@ -49,6 +56,8 @@ pub(crate) unsafe fn convert_event<'input>(
             } else {
                 None
             },
+            start: sys.start_mark.index as usize,
+            end: sys.end_mark.index as usize,
         }),
         sys::YAML_SEQUENCE_START_EVENT => Event::SequenceStart(SequenceStart {
             anchor: optional_anchor(sys.data.sequence_start.anchor),
@@ -60,8 +69,17 @@ pub(crate) unsafe fn convert_event<'input>(
             tag: optional_tag(sys.data.mapping_start.tag),
         }),
         sys::YAML_MAPPING_END_EVENT => Event::MappingEnd,
-        _ => unimplemented!(),
-    }
+        sys::YAML_NO_EVENT => {
+            return Err(Error::ParseError(
+                "YAML parser produced no event".to_string(),
+            ))
+        }
+        _ => {
+            return Err(Error::ParseError(
+                "YAML parser produced an unknown event".to_string(),
+            ))
+        }
+    })
 }
 
 #[allow(dead_code)]
@@ -71,6 +89,8 @@ pub(crate) struct Scalar<'input> {
     pub value: Box<[u8]>,
     pub style: ScalarStyle,
     pub repr: Option<&'input [u8]>,
+    pub start: usize,
+    pub end: usize,
 }
 
 #[derive(Debug)]
@@ -89,6 +109,12 @@ pub(crate) struct MappingStart {
 
 #[derive(Ord, PartialOrd, Eq, PartialEq)]
 pub(crate) struct Anchor(Box<[u8]>);
+
+impl Anchor {
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub(crate) enum ScalarStyle {
@@ -119,6 +145,8 @@ impl<'input> Debug for Scalar<'input> {
             value,
             style,
             repr: _,
+            start: _,
+            end: _,
         } = self;
 
         struct LossySlice<'a>(&'a [u8]);

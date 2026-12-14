@@ -29,6 +29,17 @@ fn yaml_loader() -> Result<()> {
 }
 
 #[rstest::rstest]
+#[case("")]
+#[case("   \n")]
+fn empty_yaml_document_returns_a_parse_error(#[case] document: &str) {
+    let mut loader = Loader::new();
+    assert!(matches!(
+        loader.load(document.to_string()),
+        Err(Error::ParseError(message)) if message == "Unable to parse an empty YAML document"
+    ));
+}
+
+#[rstest::rstest]
 #[case::standard_lowercase_true("true", true)]
 #[case::standard_capitalized_true("True", true)]
 #[case::standard_uppercase_true("TRUE", true)]
@@ -76,6 +87,37 @@ fn test_handle_bool_happy_path(
     }
 
     Ok(())
+}
+
+#[rstest::rstest]
+#[case("Y")]
+#[case("on")]
+#[case("OFF")]
+fn yaml_boolean_spellings_remain_string_mapping_keys(#[case] key: &str) -> Result<()> {
+    let docs = format!("{key}: 1");
+
+    let mut loader = Loader::new();
+    match loader.load(docs)? {
+        MarkedValue::Map(map, ..) => {
+            let ((loaded_key, _), _) = map.first().unwrap();
+            assert_eq!(loaded_key, key);
+        }
+        _ => unreachable!("this isn't possible"),
+    }
+
+    Ok(())
+}
+
+#[rstest::rstest]
+#[case("true: 1")]
+#[case("False: 1")]
+#[case("!!bool yes: 1")]
+fn boolean_typed_mapping_keys_are_rejected(#[case] document: &str) {
+    let mut loader = Loader::new();
+    assert!(matches!(
+        loader.load(document.to_string()),
+        Err(Error::InternalError(InvalidKeyType(_)))
+    ));
 }
 
 #[rstest::rstest]

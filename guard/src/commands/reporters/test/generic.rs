@@ -11,12 +11,10 @@ use crate::{
         reporters::test::{
             get_by_rules, get_status_result, unmatched_expectations, write_diagnostics, Diagnostics,
         },
-        test::TestSpec,
+        test::{parse_test_specs, TestSpec},
         validate, SUCCESS_STATUS_CODE, TEST_ERROR_STATUS_CODE, TEST_FAILURE_STATUS_CODE,
     },
-    rules::{
-        errors::Error, eval::eval_rules_file, exprs::RulesFile, path_value::PathAwareValue, Status,
-    },
+    rules::{eval::eval_rules_file, exprs::RulesFile, path_value::PathAwareValue, Status},
 };
 use std::io::Write;
 
@@ -35,19 +33,7 @@ impl<'report> GenericReporter<'report> {
         // test file, not a case, so a per-case write repeats each line for every case.
         let mut diagnostics = Diagnostics::new();
 
-        for specs in iterate_over(self.test_data, |data, path| {
-            match serde_yaml::from_str::<Vec<TestSpec>>(&data) {
-                Ok(spec) => Ok(spec),
-                Err(_) => match serde_json::from_str::<Vec<TestSpec>>(&data) {
-                    Ok(specs) => Ok(specs),
-                    Err(e) => Err(Error::ParseError(format!(
-                        "Unable to process data in file {}, Error {},",
-                        path.display(),
-                        e
-                    ))),
-                },
-            }
-        }) {
+        for specs in iterate_over(self.test_data, |data, path| parse_test_specs(&data, path)) {
             match specs {
                 Err(e) => {
                     writeln!(&mut self.writer, "Error processing {e}")?;

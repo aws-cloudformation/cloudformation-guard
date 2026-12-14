@@ -10,8 +10,10 @@ rule prevent_outbound_access_to_any_ip when %sg_resources !empty {
     ]
 
     when %egress !empty {
-        %egress.CidrIp      != '0.0.0.0/0' <<IPv4 address can not be 0.0.0.0/0>>  or 
-        %egress.CidrIpv6    != '::/0' <<IPv6 address cannot be ::/0>>
+        %egress {
+            CidrIp   not exists or CidrIp   != /\/0$/ <<IPv4 CIDR prefix length cannot be /0>>
+            CidrIpv6 not exists or CidrIpv6 != /\/0$/ <<IPv6 CIDR prefix length cannot be /0>>
+        }
     }
 }
 
@@ -22,8 +24,10 @@ rule prevent_inbound_access_to_any_ip when %sg_resources !empty {
     ]
 
     when %ingress !empty {
-        %ingress.CidrIp      != '0.0.0.0/0' <<IPv4 address can not be 0.0.0.0/0>>  or 
-        %ingress.CidrIpv6    != '::/0' <<IPv6 address cannot be ::/0>>
+        %ingress {
+            CidrIp   not exists or CidrIp   != /\/0$/ <<IPv4 CIDR prefix length cannot be /0>>
+            CidrIpv6 not exists or CidrIpv6 != /\/0$/ <<IPv6 CIDR prefix length cannot be /0>>
+        }
     }
 }
 

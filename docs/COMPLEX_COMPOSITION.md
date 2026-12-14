@@ -295,6 +295,23 @@ rule large_volumes_are_encrypted when %volumes !empty {
 
 Conditions on the enclosing `rule`, as in the `when %volumes !empty` above, are still evaluated against the document root. Only the condition attached to the type block itself is per resource.
 
+An enclosing condition also does not restrict which resources a type block selects. If `%volumes` excludes resources, the type block in the example above still evaluates every `AWS::EC2::Volume`. Apply the clauses directly to the filtered variable when the filter must define the checked population:
+
+```
+let checked_volumes = Resources.*[
+    Type == 'AWS::EC2::Volume'
+    Metadata.guard.SuppressedRules not exists or
+    Metadata.guard.SuppressedRules empty or
+    Metadata.guard.SuppressedRules.* != 'VOLUMES_ARE_ENCRYPTED'
+]
+
+rule volumes_are_encrypted when %checked_volumes !empty {
+    %checked_volumes {
+        Properties.Encrypted == true
+    }
+}
+```
+
 ## Validating Multiple Rules against Multiple Data Files
 
 Guard is purpose-built for policy definition and evaluation on structured JSON- and YAML- formatted data. For better maintainability of rules, rule authors can write rules into multiple files and section them however they see fit and still be able to validate multiple rule files against a data file or multiple data files. The cfn-guard validate command can take a directory of files for the `--data` and `--rules` options. More information can be found in the [cfn-guard README](../guard/README.md).

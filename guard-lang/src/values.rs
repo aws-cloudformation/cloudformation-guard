@@ -1,4 +1,6 @@
 use std::{
+    borrow::Cow,
+    collections::HashMap,
     convert::TryFrom,
     fmt,
     fmt::Display,
@@ -10,7 +12,11 @@ use nom::lib::std::fmt::Formatter;
 
 use crate::{
     errors::{Error, InternalError},
-    libyaml::loader::Loader,
+    libyaml::{
+        event::{Event, ScalarStyle},
+        loader::Loader,
+        parser::Parser,
+    },
     parser::Span,
     path_value::Location,
     short_form_to_long, SEQUENCE_VALUE_FUNC_REF, SINGLE_VALUE_FUNC_REF,
@@ -450,6 +456,133 @@ pub fn read_from(from_reader: &str) -> crate::Result<MarkedValue> {
             _ => Err(Error::ParseError(format!("{}", e))),
         },
     }
+}
+
+enum YamlContainer {
+    Mapping { expects_key: bool },
+    Sequence,
+}
+
+fn consume_yaml_node(containers: &mut [YamlContainer]) -> bool {
+    match containers.last_mut() {
+        Some(YamlContainer::Mapping { expects_key }) => {
+            let is_key = *expects_key;
+            *expects_key = !*expects_key;
+            is_key
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn parse_yaml_boolean(value: &str) -> Option<bool> {
+    match value {
+        "true" | "True" | "TRUE" | "yes" | "Yes" | "YES" | "on" | "On" | "ON" | "y" | "Y" => {
+            Some(true)
+        }
+        "false" | "False" | "FALSE" | "no" | "No" | "NO" | "off" | "Off" | "OFF" | "n" | "N" => {
+            Some(false)
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn is_yaml_1_1_only_boolean(value: &str) -> bool {
+    parse_yaml_boolean(value).is_some()
+        && !matches!(
+            value,
+            "true" | "True" | "TRUE" | "false" | "False" | "FALSE"
+        )
+}
+
+pub fn normalize_yaml_booleans(input: &str) -> crate::Result<Cow<'_, str>> {
+    let mut parser = Parser::new(Cow::Borrowed(input.as_bytes()));
+    let mut containers = Vec::new();
+    let mut boolean_anchors: HashMap<Vec<u8>, String> = HashMap::new();
+    let mut replacements: Vec<(usize, usize, String)> = Vec::new();
+
+    loop {
+        let (event, _) = parser.next()?;
+        match event {
+            Event::StreamStart => {}
+            Event::StreamEnd => break,
+            Event::DocumentStart => {
+                containers.clear();
+                boolean_anchors.clear();
+            }
+            Event::DocumentEnd => {}
+            Event::MappingStart(_) => {
+                consume_yaml_node(&mut containers);
+                containers.push(YamlContainer::Mapping { expects_key: true });
+            }
+            Event::MappingEnd | Event::SequenceEnd => {
+                containers.pop();
+            }
+            Event::SequenceStart(_) => {
+                consume_yaml_node(&mut containers);
+                containers.push(YamlContainer::Sequence);
+            }
+            Event::Alias(anchor, start, end) => {
+                let is_mapping_key = consume_yaml_node(&mut containers);
+                if is_mapping_key {
+                    if let Some(value) = boolean_anchors.get(anchor.as_bytes()) {
+                        replacements.push((start, end, serde_json::to_string(value)?));
+                    }
+                }
+            }
+            Event::Scalar(scalar) => {
+                let is_mapping_key = consume_yaml_node(&mut containers);
+                if is_mapping_key || scalar.style != ScalarStyle::Plain {
+                    continue;
+                }
+
+                let value = std::str::from_utf8(&scalar.value)
+                    .map_err(|error| Error::ParseError(error.to_string()))?;
+                let is_explicit_boolean = scalar
+                    .tag
+                    .as_ref()
+                    .is_some_and(|tag| tag == "tag:yaml.org,2002:bool");
+                if scalar.tag.is_some() && !is_explicit_boolean {
+                    continue;
+                }
+
+                let Some(boolean) = parse_yaml_boolean(value) else {
+                    continue;
+                };
+                if scalar.tag.is_none() && is_yaml_1_1_only_boolean(value) {
+                    if let Some(anchor) = &scalar.anchor {
+                        boolean_anchors.insert(anchor.as_bytes().to_vec(), value.to_string());
+                    }
+                }
+
+                let representation = &input.as_bytes()[scalar.start..scalar.end];
+                let Some(offset) = representation
+                    .windows(scalar.value.len())
+                    .rposition(|window| window == scalar.value.as_ref())
+                else {
+                    continue;
+                };
+                replacements.push((
+                    scalar.start + offset,
+                    scalar.start + offset + scalar.value.len(),
+                    boolean.to_string(),
+                ));
+            }
+        }
+    }
+
+    if replacements.is_empty() {
+        return Ok(Cow::Borrowed(input));
+    }
+
+    let mut normalized = String::with_capacity(input.len());
+    let mut copied_until = 0;
+    for (start, end, replacement) in replacements {
+        normalized.push_str(&input[copied_until..start]);
+        normalized.push_str(&replacement);
+        copied_until = end;
+    }
+    normalized.push_str(&input[copied_until..]);
+    Ok(Cow::Owned(normalized))
 }
 
 #[cfg(test)]

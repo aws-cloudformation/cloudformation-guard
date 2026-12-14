@@ -1,7 +1,7 @@
 #![allow(clippy::all)]
 mod cstr;
-mod event;
+pub(crate) mod event;
 pub mod loader;
-mod parser;
+pub(crate) mod parser;
 mod tag;
 mod util;

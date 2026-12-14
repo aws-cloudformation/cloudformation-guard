@@ -511,6 +511,50 @@ pub struct TestSpec {
     pub expectations: TestExpectations,
 }
 
+pub(crate) fn parse_test_specs(data: &str, path: &Path) -> Result<Vec<TestSpec>> {
+    let json_error = match serde_json::from_str::<Vec<TestSpec>>(data) {
+        Ok(specs) => return Ok(specs),
+        Err(error) => error,
+    };
+    let yaml_specs = serde_yaml::from_str::<Vec<TestSpec>>(data);
+    let normalized = match crate::rules::values::normalize_yaml_booleans(data) {
+        Ok(std::borrow::Cow::Owned(normalized)) => Some(normalized),
+        _ => None,
+    };
+
+    match (yaml_specs, normalized) {
+        (Ok(specs), None) => Ok(specs),
+        (Ok(specs), Some(normalized)) => {
+            let Ok(mut normalized_specs) = serde_yaml::from_str::<Vec<TestSpec>>(&normalized)
+            else {
+                return Ok(specs);
+            };
+            if normalized_specs.len() != specs.len() {
+                return Ok(specs);
+            }
+            for (normalized_spec, spec) in normalized_specs.iter_mut().zip(specs) {
+                normalized_spec.name = spec.name;
+                normalized_spec.expectations = spec.expectations;
+            }
+            Ok(normalized_specs)
+        }
+        (Err(_), Some(normalized)) => {
+            serde_yaml::from_str::<Vec<TestSpec>>(&normalized).map_err(|_| {
+                Error::ParseError(format!(
+                    "Unable to process data in file {}, Error {},",
+                    path.display(),
+                    json_error
+                ))
+            })
+        }
+        (Err(_), None) => Err(Error::ParseError(format!(
+            "Unable to process data in file {}, Error {},",
+            path.display(),
+            json_error
+        ))),
+    }
+}
+
 struct OrderedTestDirectory {
     files: BTreeMap<String, Vec<GuardFile>>,
     /// Test files under a `tests/` directory that no rules file took, in walk order.
@@ -622,5 +666,94 @@ impl From<walkdir::WalkDir> for OrderedTestDirectory {
             files,
             orphaned_test_files,
         }
+    }
+}
+
+#[cfg(test)]
+mod test_spec_parser_tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn test_inputs_use_the_same_yaml_boolean_schema_as_validate() -> Result<()> {
+        let data = r#"
+- name: boolean spellings
+  input:
+    unquoted: yes
+    quoted: "yes"
+    explicit: !!bool YES
+    holder: &flag yes
+    *flag: 1
+    Y: 1
+  expectations:
+    rules:
+      check: PASS
+"#;
+
+        let specs = parse_test_specs(data, Path::new("boolean-tests.yaml"))?;
+        let input = serde_json::to_value(&specs[0].input)?;
+
+        assert_eq!(input["unquoted"], serde_json::json!(true));
+        assert_eq!(input["quoted"], serde_json::json!("yes"));
+        assert_eq!(input["explicit"], serde_json::json!(true));
+        assert_eq!(input["holder"], serde_json::json!(true));
+        assert_eq!(input["yes"], serde_json::json!(1));
+        assert_eq!(input["Y"], serde_json::json!(1));
+        Ok(())
+    }
+
+    #[test]
+    fn test_specs_preserve_aliases_outside_and_inside_inputs() -> Result<()> {
+        let data = r#"
+- name: anchored
+  input: &input
+    enabled: yes
+  expectations:
+    rules:
+      check: &pass PASS
+- name: aliased
+  input: *input
+  expectations:
+    rules:
+      check: *pass
+"#;
+
+        let specs = parse_test_specs(data, Path::new("alias-tests.yaml"))?;
+        assert_eq!(specs.len(), 2);
+        for spec in specs {
+            let input = serde_json::to_value(spec.input)?;
+            assert_eq!(input["enabled"], serde_json::json!(true));
+            assert_eq!(spec.expectations.rules["check"], "PASS");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_specs_preserve_json_surrogate_pairs() -> Result<()> {
+        let data = r#"[{"name":"emoji","input":{"emoji":"\ud83d\ude00"},"expectations":{"rules":{"check":"PASS"}}}]"#;
+
+        let specs = parse_test_specs(data, Path::new("emoji-tests.json"))?;
+        let input = serde_json::to_value(&specs[0].input)?;
+        assert_eq!(input["emoji"], serde_json::json!("😀"));
+        Ok(())
+    }
+
+    #[test]
+    fn test_spec_remains_serializable_and_deserializable() {
+        fn assert_serde<T>()
+        where
+            T: Serialize + for<'de> Deserialize<'de>,
+        {
+        }
+
+        assert_serde::<TestSpec>();
+    }
+
+    #[test]
+    fn empty_test_file_contains_no_test_cases() -> Result<()> {
+        for data in ["", "# TODO\n", "---\n"] {
+            assert!(parse_test_specs(data, Path::new("empty-tests.yaml"))?.is_empty());
+        }
+        Ok(())
     }
 }

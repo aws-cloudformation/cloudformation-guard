@@ -38,7 +38,9 @@ pub(crate) fn json_parse(args: &[QueryResult]) -> crate::Result<Vec<Option<PathA
         match entry {
             QueryResult::Literal(v) | QueryResult::Resolved(v) => {
                 if let PathAwareValue::String((path, val)) = &**v {
-                    let value = serde_yaml::from_str::<serde_yaml::Value>(val)?;
+                    let normalized = crate::values::normalize_yaml_booleans(val)
+                        .unwrap_or(std::borrow::Cow::Borrowed(val));
+                    let value = serde_yaml::from_str::<serde_yaml::Value>(&normalized)?;
                     aggr.push(Some(PathAwareValue::try_from((&value, path.clone()))?));
                 } else {
                     aggr.push(None);
