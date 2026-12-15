@@ -146,6 +146,83 @@ fn json_parse_preserves_yaml_aliases_and_validation_errors() -> crate::Result<()
 }
 
 #[test]
+fn json_parse_applies_merge_keys() -> crate::Result<()> {
+    let merged = QueryResult::Resolved(Rc::new(PathAwareValue::String((
+        Path::root(),
+        "defaults: &defaults {enabled: true, mode: inherited}\nresource: {mode: explicit, <<: *defaults}\nsingle:\n  !!merge '<<': *defaults\ndouble:\n  !!merge \"<<\": *defaults\nhex_escaped:\n  !!merge \"\\x3c\\x3c\": *defaults\nunicode_escaped:\n  !!merge \"\\u003c\\u003c\": *defaults\n".to_string(),
+    ))));
+
+    let parsed = json_parse(&[merged])?;
+    let Some(PathAwareValue::Map((_, root))) = parsed[0].as_ref() else {
+        panic!("expected a parsed map")
+    };
+    let Some(PathAwareValue::Map((_, resource))) = root.values.get("resource") else {
+        panic!("expected a merged resource map")
+    };
+    assert!(matches!(
+        resource.values.get("enabled"),
+        Some(PathAwareValue::Bool((_, true)))
+    ));
+    assert!(matches!(
+        resource.values.get("mode"),
+        Some(PathAwareValue::String((_, value))) if value == "explicit"
+    ));
+    assert!(!resource.values.contains_key("<<"));
+    for key in ["single", "double", "hex_escaped", "unicode_escaped"] {
+        let Some(PathAwareValue::Map((_, merged))) = root.values.get(key) else {
+            panic!("expected a merged map for {}", key)
+        };
+        assert!(matches!(
+            merged.values.get("enabled"),
+            Some(PathAwareValue::Bool((_, true)))
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn json_parse_rejects_duplicate_anchors() {
+    let duplicate = QueryResult::Resolved(Rc::new(PathAwareValue::String((
+        Path::root(),
+        "first: &value one\nsecond: &value two\nresult: *value\n".to_string(),
+    ))));
+
+    let error = json_parse(&[duplicate]).unwrap_err();
+    assert!(matches!(error, Error::ParseError(_)));
+    assert_eq!(
+        error.to_string(),
+        "Parser Error when parsing `duplicate YAML anchor '&value' at L:1,C:8; first defined at L:0,C:7; Guard requires anchor names to be unique`"
+    );
+}
+
+#[test]
+fn json_parse_rejects_tagged_merge_sequences() {
+    let invalid = QueryResult::Resolved(Rc::new(PathAwareValue::String((
+        Path::root(),
+        "plain: &plain {enabled: true}\ntagged: &tagged !Custom {mode: invalid}\nresource: {<<: [*plain, *tagged]}\n".to_string(),
+    ))));
+
+    let error = json_parse(&[invalid]).unwrap_err();
+    assert!(matches!(error, Error::ParseError(_)));
+    assert!(error.to_string().contains("must contain only mappings"));
+}
+
+#[test]
+fn json_parse_propagates_yaml_preflight_errors() {
+    let invalid = QueryResult::Resolved(Rc::new(PathAwareValue::String((
+        Path::root(),
+        "value: *missing\n".to_string(),
+    ))));
+
+    let error = json_parse(&[invalid]).unwrap_err();
+    assert!(matches!(error, Error::ParseError(_)));
+    assert_eq!(
+        error.to_string(),
+        "Parser Error when parsing `YAML alias '*missing' at L:0,C:7 references an unknown or forward anchor`"
+    );
+}
+
+#[test]
 fn test_regex_replace() -> crate::Result<()> {
     let value_str = r#"
     Resources:

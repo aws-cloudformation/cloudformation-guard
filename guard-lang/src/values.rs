@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     convert::TryFrom,
     fmt,
     fmt::Display,
@@ -13,6 +13,7 @@ use nom::lib::std::fmt::Formatter;
 use crate::{
     errors::{Error, InternalError},
     libyaml::{
+        error::{YamlPreflightError, YamlProcessingError, YamlResult},
         event::{Event, ScalarStyle},
         loader::Loader,
         parser::Parser,
@@ -447,31 +448,153 @@ impl MarkedValue {
     }
 }
 
-pub fn read_from(from_reader: &str) -> crate::Result<MarkedValue> {
-    let mut loader = Loader::new();
-    match loader.load(from_reader.to_string()) {
-        Ok(doc) => Ok(doc),
-        Err(e) => match e {
-            Error::InternalError(..) => Err(e),
-            _ => Err(Error::ParseError(format!("{}", e))),
-        },
+fn map_yaml_result<T, Preflight, Other>(
+    result: YamlResult<T>,
+    on_preflight: Preflight,
+    on_other: Other,
+) -> crate::Result<T>
+where
+    Preflight: FnOnce(String) -> Error,
+    Other: FnOnce(Error) -> Error,
+{
+    match result {
+        Ok(value) => Ok(value),
+        Err(YamlProcessingError::Preflight(error)) => Err(on_preflight(error.to_string())),
+        Err(YamlProcessingError::Public(error)) => Err(on_other(error)),
     }
 }
 
-enum YamlContainer {
-    Mapping { expects_key: bool },
+fn read_from_internal(from_reader: &str) -> YamlResult<MarkedValue> {
+    let mut loader = Loader::new();
+    loader.load(from_reader.to_string())
+}
+
+fn normalize_read_error(error: Error) -> Error {
+    match error {
+        Error::InternalError(..) => error,
+        _ => Error::ParseError(error.to_string()),
+    }
+}
+
+pub fn read_from(from_reader: &str) -> crate::Result<MarkedValue> {
+    map_yaml_result(
+        read_from_internal(from_reader),
+        Error::ParseError,
+        normalize_read_error,
+    )
+}
+
+#[doc(hidden)]
+pub fn read_from_with_error_handlers<Preflight, Other>(
+    from_reader: &str,
+    on_preflight: Preflight,
+    on_other: Other,
+) -> crate::Result<MarkedValue>
+where
+    Preflight: FnOnce(String) -> Error,
+    Other: FnOnce(Error) -> Error,
+{
+    map_yaml_result(read_from_internal(from_reader), on_preflight, on_other)
+}
+
+const YAML_MERGE_MARKER_PREFIX: &str = "__CFN_GUARD_YAML_MERGE_";
+const MAX_YAML_MERGE_MARKER_LENGTH: usize = 64;
+
+struct YamlScanResult {
+    boolean_replacements: Vec<(usize, usize, String)>,
+    merge_replacements: Vec<(usize, usize, String)>,
+    merge_marker: Option<String>,
+}
+
+struct MergeReplacementRange {
+    start: usize,
+    end: usize,
+    scalar_style: Option<ScalarStyle>,
+}
+
+enum YamlScanContainer {
+    Mapping { has_merge_key: bool },
     Sequence,
 }
 
-fn consume_yaml_node(containers: &mut [YamlContainer]) -> bool {
-    match containers.last_mut() {
-        Some(YamlContainer::Mapping { expects_key }) => {
-            let is_key = *expects_key;
-            *expects_key = !*expects_key;
-            is_key
-        }
-        _ => false,
+fn parse_yaml_internal(input: &str) -> YamlResult<serde_yaml::Value> {
+    let scan = match scan_yaml(input) {
+        Ok(scan) => scan,
+        Err(error @ YamlProcessingError::Preflight(_)) => return Err(error),
+        Err(YamlProcessingError::Public(_)) => return Ok(serde_yaml::from_str(input)?),
+    };
+    let prepared = apply_yaml_replacements(
+        input,
+        scan.boolean_replacements
+            .into_iter()
+            .chain(scan.merge_replacements),
+    );
+    let mut value = serde_yaml::from_str::<serde_yaml::Value>(&prepared)?;
+    if let Some(marker) = &scan.merge_marker {
+        apply_yaml_merges(&mut value, marker)?;
     }
+    Ok(value)
+}
+
+pub fn parse_yaml(input: &str) -> crate::Result<serde_yaml::Value> {
+    map_yaml_result(parse_yaml_internal(input), Error::ParseError, |error| error)
+}
+
+fn parse_yaml_with_original_scalars_internal(
+    input: &str,
+) -> YamlResult<(Option<serde_yaml::Value>, serde_yaml::Value)> {
+    let scan = match scan_yaml(input) {
+        Ok(scan) => scan,
+        Err(error @ YamlProcessingError::Preflight(_)) => return Err(error),
+        Err(YamlProcessingError::Public(_)) => {
+            let original = serde_yaml::from_str(input)?;
+            let normalized = serde_yaml::from_str(input)?;
+            return Ok((Some(original), normalized));
+        }
+    };
+    let original = apply_yaml_replacements(input, scan.merge_replacements.iter().cloned());
+    let normalized = apply_yaml_replacements(
+        input,
+        scan.boolean_replacements
+            .into_iter()
+            .chain(scan.merge_replacements),
+    );
+    let mut original_value = serde_yaml::from_str::<serde_yaml::Value>(&original).ok();
+    let mut normalized_value = serde_yaml::from_str::<serde_yaml::Value>(&normalized)?;
+    if let Some(marker) = &scan.merge_marker {
+        if let Some(value) = &mut original_value {
+            apply_yaml_merges(value, marker)?;
+        }
+        apply_yaml_merges(&mut normalized_value, marker)?;
+    }
+    Ok((original_value, normalized_value))
+}
+
+pub fn parse_yaml_with_original_scalars(
+    input: &str,
+) -> crate::Result<(Option<serde_yaml::Value>, serde_yaml::Value)> {
+    map_yaml_result(
+        parse_yaml_with_original_scalars_internal(input),
+        Error::ParseError,
+        |error| error,
+    )
+}
+
+#[doc(hidden)]
+pub fn parse_yaml_with_original_scalars_with_error_handlers<Preflight, Other>(
+    input: &str,
+    on_preflight: Preflight,
+    on_other: Other,
+) -> crate::Result<(Option<serde_yaml::Value>, serde_yaml::Value)>
+where
+    Preflight: FnOnce(String) -> Error,
+    Other: FnOnce(Error) -> Error,
+{
+    map_yaml_result(
+        parse_yaml_with_original_scalars_internal(input),
+        on_preflight,
+        on_other,
+    )
 }
 
 pub(crate) fn parse_yaml_boolean(value: &str) -> Option<bool> {
@@ -495,43 +618,96 @@ pub(crate) fn is_yaml_1_1_only_boolean(value: &str) -> bool {
 }
 
 pub fn normalize_yaml_booleans(input: &str) -> crate::Result<Cow<'_, str>> {
+    map_yaml_result(
+        scan_yaml(input).map(|scan| apply_yaml_replacements(input, scan.boolean_replacements)),
+        Error::ParseError,
+        |error| error,
+    )
+}
+
+fn scan_yaml(input: &str) -> YamlResult<YamlScanResult> {
     let mut parser = Parser::new(Cow::Borrowed(input.as_bytes()));
-    let mut containers = Vec::new();
+    let mut resource_limits = crate::libyaml::resource_limits::ResourceLimitTracker::new();
     let mut boolean_anchors: HashMap<Vec<u8>, String> = HashMap::new();
-    let mut replacements: Vec<(usize, usize, String)> = Vec::new();
+    let mut merge_anchors: HashMap<Vec<u8>, ()> = HashMap::new();
+    let mut containers = Vec::new();
+    let mut boolean_replacements = Vec::new();
+    let mut merge_ranges = Vec::new();
+    let mut marker_candidates = HashSet::new();
 
     loop {
-        let (event, _) = parser.next()?;
+        let (event, location) = parser.next()?;
+        let position = resource_limits.observe(&event, location)?;
         match event {
             Event::StreamStart => {}
             Event::StreamEnd => break,
             Event::DocumentStart => {
-                containers.clear();
                 boolean_anchors.clear();
+                merge_anchors.clear();
+                containers.clear();
             }
             Event::DocumentEnd => {}
-            Event::MappingStart(_) => {
-                consume_yaml_node(&mut containers);
-                containers.push(YamlContainer::Mapping { expects_key: true });
-            }
             Event::MappingEnd | Event::SequenceEnd => {
                 containers.pop();
             }
-            Event::SequenceStart(_) => {
-                consume_yaml_node(&mut containers);
-                containers.push(YamlContainer::Sequence);
+            Event::MappingStart(mapping) => {
+                if let Some(anchor) = mapping.anchor {
+                    boolean_anchors.remove(anchor.as_bytes());
+                    merge_anchors.remove(anchor.as_bytes());
+                }
+                containers.push(YamlScanContainer::Mapping {
+                    has_merge_key: false,
+                });
+            }
+            Event::SequenceStart(sequence) => {
+                if let Some(anchor) = sequence.anchor {
+                    boolean_anchors.remove(anchor.as_bytes());
+                    merge_anchors.remove(anchor.as_bytes());
+                }
+                containers.push(YamlScanContainer::Sequence);
             }
             Event::Alias(anchor, start, end) => {
-                let is_mapping_key = consume_yaml_node(&mut containers);
-                if is_mapping_key {
+                if position.is_mapping_key {
                     if let Some(value) = boolean_anchors.get(anchor.as_bytes()) {
-                        replacements.push((start, end, serde_json::to_string(value)?));
+                        boolean_replacements.push((start, end, serde_json::to_string(value)?));
+                    }
+                    if merge_anchors.contains_key(anchor.as_bytes()) {
+                        record_merge_key(&mut containers, location)?;
+                        merge_ranges.push(MergeReplacementRange {
+                            start,
+                            end,
+                            scalar_style: None,
+                        });
                     }
                 }
             }
             Event::Scalar(scalar) => {
-                let is_mapping_key = consume_yaml_node(&mut containers);
-                if is_mapping_key || scalar.style != ScalarStyle::Plain {
+                if scalar.value.len() <= MAX_YAML_MERGE_MARKER_LENGTH
+                    && scalar
+                        .value
+                        .starts_with(YAML_MERGE_MARKER_PREFIX.as_bytes())
+                {
+                    marker_candidates.insert(scalar.value.to_vec());
+                }
+                let is_merge_key = crate::libyaml::resource_limits::is_merge_key_scalar(&scalar);
+                if let Some(anchor) = &scalar.anchor {
+                    boolean_anchors.remove(anchor.as_bytes());
+                    merge_anchors.remove(anchor.as_bytes());
+                    if is_merge_key {
+                        merge_anchors.insert(anchor.as_bytes().to_vec(), ());
+                    }
+                }
+                if position.is_mapping_key && is_merge_key {
+                    record_merge_key(&mut containers, location)?;
+                    if let Some((start, end)) = scalar_value_range(input, &scalar) {
+                        merge_ranges.push(MergeReplacementRange {
+                            start,
+                            end,
+                            scalar_style: Some(scalar.style),
+                        });
+                    }
+                }
+                if position.is_mapping_key || scalar.style != ScalarStyle::Plain {
                     continue;
                 }
 
@@ -554,35 +730,172 @@ pub fn normalize_yaml_booleans(input: &str) -> crate::Result<Cow<'_, str>> {
                     }
                 }
 
-                let representation = &input.as_bytes()[scalar.start..scalar.end];
-                let Some(offset) = representation
-                    .windows(scalar.value.len())
-                    .rposition(|window| window == scalar.value.as_ref())
-                else {
-                    continue;
-                };
-                replacements.push((
-                    scalar.start + offset,
-                    scalar.start + offset + scalar.value.len(),
-                    boolean.to_string(),
-                ));
+                if let Some((start, end)) = scalar_value_range(input, &scalar) {
+                    boolean_replacements.push((start, end, boolean.to_string()));
+                }
             }
         }
     }
 
-    if replacements.is_empty() {
-        return Ok(Cow::Borrowed(input));
-    }
+    let merge_marker = (!merge_ranges.is_empty()).then(|| select_merge_marker(&marker_candidates));
+    let merge_replacements = match &merge_marker {
+        Some(marker) => merge_ranges
+            .into_iter()
+            .map(|range| {
+                Ok((
+                    range.start,
+                    range.end,
+                    merge_marker_replacement(marker, range.scalar_style)?,
+                ))
+            })
+            .collect::<YamlResult<Vec<_>>>()?,
+        None => Vec::new(),
+    };
 
-    let mut normalized = String::with_capacity(input.len());
+    Ok(YamlScanResult {
+        boolean_replacements,
+        merge_replacements,
+        merge_marker,
+    })
+}
+
+fn record_merge_key(containers: &mut [YamlScanContainer], location: Location) -> YamlResult<()> {
+    let Some(YamlScanContainer::Mapping { has_merge_key }) = containers.last_mut() else {
+        return Ok(());
+    };
+    if *has_merge_key {
+        return Err(YamlPreflightError::DuplicateMergeKey {
+            line: location.line,
+            column: location.col,
+        }
+        .into());
+    }
+    *has_merge_key = true;
+    Ok(())
+}
+
+fn merge_marker_replacement(marker: &str, scalar_style: Option<ScalarStyle>) -> YamlResult<String> {
+    match scalar_style {
+        Some(
+            ScalarStyle::SingleQuoted
+            | ScalarStyle::DoubleQuoted
+            | ScalarStyle::Literal
+            | ScalarStyle::Folded,
+        ) => Ok(marker.to_string()),
+        None | Some(ScalarStyle::Plain) => Ok(serde_json::to_string(marker)?),
+    }
+}
+
+fn select_merge_marker(candidates: &HashSet<Vec<u8>>) -> String {
+    for nonce in 0usize.. {
+        let marker = format!("{YAML_MERGE_MARKER_PREFIX}{nonce}__");
+        if !candidates.contains(marker.as_bytes()) {
+            return marker;
+        }
+    }
+    unreachable!()
+}
+
+fn scalar_value_range(
+    input: &str,
+    scalar: &crate::libyaml::event::Scalar<'_>,
+) -> Option<(usize, usize)> {
+    let representation = input.as_bytes().get(scalar.start..scalar.end)?;
+    let payload = match scalar.style {
+        ScalarStyle::SingleQuoted => quoted_scalar_payload(representation, b'\''),
+        ScalarStyle::DoubleQuoted => quoted_scalar_payload(representation, b'"'),
+        ScalarStyle::Plain | ScalarStyle::Literal | ScalarStyle::Folded => representation
+            .windows(scalar.value.len())
+            .rposition(|window| window == scalar.value.as_ref())
+            .map(|start| (start, start + scalar.value.len())),
+    }?;
+    Some((scalar.start + payload.0, scalar.start + payload.1))
+}
+
+fn quoted_scalar_payload(representation: &[u8], quote: u8) -> Option<(usize, usize)> {
+    let start = representation.iter().position(|byte| *byte == quote)? + 1;
+    let end = representation.iter().rposition(|byte| *byte == quote)?;
+    (start <= end).then_some((start, end))
+}
+
+fn apply_yaml_replacements(
+    input: &str,
+    replacements: impl IntoIterator<Item = (usize, usize, String)>,
+) -> Cow<'_, str> {
+    let mut replacements = replacements.into_iter().collect::<Vec<_>>();
+    if replacements.is_empty() {
+        return Cow::Borrowed(input);
+    }
+    replacements.sort_unstable_by_key(|(start, _, _)| *start);
+
+    let mut prepared = String::with_capacity(input.len());
     let mut copied_until = 0;
     for (start, end, replacement) in replacements {
-        normalized.push_str(&input[copied_until..start]);
-        normalized.push_str(&replacement);
+        prepared.push_str(&input[copied_until..start]);
+        prepared.push_str(&replacement);
         copied_until = end;
     }
-    normalized.push_str(&input[copied_until..]);
-    Ok(Cow::Owned(normalized))
+    prepared.push_str(&input[copied_until..]);
+    Cow::Owned(prepared)
+}
+
+fn apply_yaml_merges(value: &mut serde_yaml::Value, marker: &str) -> YamlResult<()> {
+    match value {
+        serde_yaml::Value::Sequence(values) => {
+            for value in values {
+                apply_yaml_merges(value, marker)?;
+            }
+        }
+        serde_yaml::Value::Mapping(mapping) => {
+            for value in mapping.values_mut() {
+                apply_yaml_merges(value, marker)?;
+            }
+            let merge_key = serde_yaml::Value::String(marker.to_string());
+            if let Some(merge_value) = mapping.remove(&merge_key) {
+                merge_serde_value(mapping, merge_value)?;
+            }
+        }
+        serde_yaml::Value::Tagged(tagged) => apply_yaml_merges(&mut tagged.value, marker)?,
+        _ => {}
+    }
+    Ok(())
+}
+
+fn merge_serde_value(
+    target: &mut serde_yaml::Mapping,
+    merge_value: serde_yaml::Value,
+) -> YamlResult<()> {
+    match merge_value {
+        serde_yaml::Value::Mapping(source) => {
+            for (key, value) in source {
+                target.entry(key).or_insert(value);
+            }
+            Ok(())
+        }
+        serde_yaml::Value::Sequence(sources) => {
+            for source in sources {
+                match source {
+                    serde_yaml::Value::Mapping(source) => {
+                        for (key, value) in source {
+                            target.entry(key).or_insert(value);
+                        }
+                    }
+                    serde_yaml::Value::Sequence(_) => {
+                        return Err(
+                            YamlPreflightError::InvalidMergeSequence { line: 0, column: 0 }.into(),
+                        )
+                    }
+                    _ => {
+                        return Err(
+                            YamlPreflightError::InvalidMergeSequence { line: 0, column: 0 }.into(),
+                        )
+                    }
+                }
+            }
+            Ok(())
+        }
+        _ => Err(YamlPreflightError::InvalidMergeValue { line: 0, column: 0 }.into()),
+    }
 }
 
 #[cfg(test)]

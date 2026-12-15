@@ -1,0 +1,4 @@
+defaults: &defaults !Custom
+  enabled: true
+resource:
+  <<: *defaults

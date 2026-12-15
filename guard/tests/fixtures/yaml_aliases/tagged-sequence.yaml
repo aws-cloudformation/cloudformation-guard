@@ -1,0 +1,6 @@
+plain: &plain
+  enabled: true
+tagged: &tagged !Custom
+  mode: invalid
+resource:
+  <<: [*plain, *tagged]

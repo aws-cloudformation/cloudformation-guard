@@ -1,0 +1,11 @@
+first: &resource
+  Type: AWS::S3::Bucket
+  Properties: {BucketName: bad-first}
+second: &resource
+  Type: AWS::S3::Bucket
+  Properties: {BucketName: bad-intended}
+unrelated: &other
+  Type: AWS::S3::Bucket
+  Properties: {BucketName: approved}
+Resources:
+  Bucket: *resource

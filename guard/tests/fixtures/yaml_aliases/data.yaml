@@ -1,0 +1,23 @@
+defaults: &defaults
+  enabled: true
+  mode: inherited
+resource:
+  mode: explicit
+  <<: *defaults
+single_quoted:
+  !!merge '<<': *defaults
+double_quoted:
+  !!merge "<<": *defaults
+hex_escaped:
+  !!merge "\x3c\x3c": *defaults
+unicode_escaped:
+  !!merge "\u003c\u003c": *defaults
+ordered_defaults: &ordered_defaults
+  a: a
+  c: c
+ordered:
+  b: b
+  <<: *ordered_defaults
+flag: &flag yes
+copy: *flag
+*flag: 1

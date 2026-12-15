@@ -1,0 +1,3 @@
+rule merged_location {
+    before.imported == "expected"
+}

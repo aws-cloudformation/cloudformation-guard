@@ -1,6 +1,7 @@
 use super::*;
 use crate::exprs::{AccessQuery, GuardClause};
 use crate::exprs::{Rule, TypeBlock};
+use crate::libyaml::error::{YamlPreflightErrorKind, YamlProcessingError};
 use pretty_assertions::assert_eq;
 use std::collections::HashMap;
 use std::convert::{TryFrom, TryInto};
@@ -486,6 +487,88 @@ Resources:
     Ok(())
 }
 
+fn private_preflight_error(input: &str) -> (YamlPreflightErrorKind, String) {
+    let error = match super::scan_yaml(input) {
+        Err(error) => error,
+        Ok(_) => panic!("expected YAML preflight rejection"),
+    };
+    let YamlProcessingError::Preflight(preflight) = &error else {
+        panic!("expected a private preflight error, got {:?}", error)
+    };
+    (preflight.kind(), error.to_string())
+}
+
+fn assert_public_parse_error(error: Error, expected: &str) {
+    assert!(matches!(error, Error::ParseError(_)));
+    assert_eq!(error.to_string(), expected);
+}
+
+fn duplicate_anchor_message(
+    anchor: &str,
+    first_line: usize,
+    first_column: usize,
+    line: usize,
+    column: usize,
+) -> String {
+    format!(
+        "Parser Error when parsing `duplicate YAML anchor '&{anchor}' at L:{line},C:{column}; first defined at L:{first_line},C:{first_column}; Guard requires anchor names to be unique`"
+    )
+}
+
+fn assert_duplicate_anchor_error(error: Error, expected: &str) {
+    assert!(matches!(error, Error::ParseError(_)));
+    assert_eq!(error.to_string(), expected);
+}
+
+#[test]
+fn duplicate_anchor_preflight_is_private_and_uniform_across_public_parsers() {
+    let document = "first: &value one\nsecond: &value two\nresult: *value\n";
+    let expected = duplicate_anchor_message("value", 0, 7, 1, 8);
+    let (kind, private_message) = private_preflight_error(document);
+    assert_eq!(kind, YamlPreflightErrorKind::DuplicateAnchor);
+    assert_eq!(private_message, expected);
+
+    for error in [
+        super::read_from(document).unwrap_err(),
+        super::parse_yaml(document).unwrap_err(),
+        super::parse_yaml_with_original_scalars(document).unwrap_err(),
+        super::normalize_yaml_booleans(document).unwrap_err(),
+    ] {
+        assert_duplicate_anchor_error(error, &expected);
+    }
+}
+
+#[rstest::rstest]
+#[case("first: &value one\nsecond: &value two\n", "value")]
+#[case("first: &value [one]\nsecond: &value [two]\n", "value")]
+#[case("first: &value {name: one}\nsecond: &value {name: two}\n", "value")]
+#[case("first: &value !Ref One\nsecond: &value !Ref Two\n", "value")]
+#[case("first: &flag yes\nsecond: &flag no\n", "flag")]
+#[case(
+    "first: &defaults {enabled: true}\nsecond: &defaults {enabled: false}\nresource: {<<: *defaults}\n",
+    "defaults"
+)]
+#[case(
+    "first: &merge <<\nsecond: &merge <<\nresource: {*merge: {enabled: true}}\n",
+    "merge"
+)]
+fn serde_paths_reject_duplicate_anchor_forms(#[case] document: &str, #[case] anchor: &str) {
+    let expected = duplicate_anchor_message(anchor, 0, 7, 1, 8);
+    assert_duplicate_anchor_error(super::parse_yaml(document).unwrap_err(), &expected);
+}
+
+#[test]
+fn duplicate_anchor_state_resets_between_documents_and_names_are_case_sensitive() {
+    let separate_documents = "first: &value one\n---\nsecond: &value two\n";
+    assert!(super::scan_yaml(separate_documents).is_ok());
+    assert!(super::normalize_yaml_booleans(separate_documents).is_ok());
+
+    let case_distinct = "lower: &value one\nupper: &Value two\nfirst: *value\nsecond: *Value\n";
+    let value = super::parse_yaml(case_distinct).expect("case-distinct anchors must parse");
+    assert_eq!(value["first"], "one");
+    assert_eq!(value["second"], "two");
+}
+
 #[test]
 fn normalize_yaml_booleans_changes_only_plain_scalar_values() -> Result<()> {
     let input = r#"plain: yes
@@ -531,4 +614,218 @@ second: false
 
     assert_eq!(super::normalize_yaml_booleans(input)?.as_ref(), expected);
     Ok(())
+}
+
+#[test]
+fn yaml_preflight_rejects_unknown_aliases_and_resets_between_documents() {
+    let (kind, private_message) = private_preflight_error("value: *missing\n");
+    assert_eq!(kind, YamlPreflightErrorKind::UnknownAlias);
+    assert_eq!(
+        private_message,
+        "Parser Error when parsing `YAML alias '*missing' at L:0,C:7 references an unknown or forward anchor`"
+    );
+
+    let unknown = super::normalize_yaml_booleans("value: *missing\n").unwrap_err();
+    assert_public_parse_error(
+        unknown,
+        "Parser Error when parsing `YAML alias '*missing' at L:0,C:7 references an unknown or forward anchor`",
+    );
+    for error in [
+        super::read_from("value: *missing\n").unwrap_err(),
+        super::parse_yaml("value: *missing\n").unwrap_err(),
+        super::parse_yaml_with_original_scalars("value: *missing\n").unwrap_err(),
+    ] {
+        assert_public_parse_error(
+            error,
+            "Parser Error when parsing `YAML alias '*missing' at L:0,C:7 references an unknown or forward anchor`",
+        );
+    }
+
+    let cross_document =
+        super::normalize_yaml_booleans("first: &shared value\n---\nsecond: *shared\n").unwrap_err();
+    assert!(matches!(cross_document, Error::ParseError(_)));
+    assert!(cross_document
+        .to_string()
+        .contains("unknown or forward anchor"));
+}
+
+#[test]
+fn yaml_preflight_rejects_alias_depth_over_the_limit() {
+    let mut document = String::from("a0: &a0 {value: 0}\n");
+    for index in 1..129 {
+        document.push_str(&format!(
+            "a{index}: &a{index} {{next: *a{previous}}}\n",
+            previous = index - 1
+        ));
+    }
+    document.push_str("result: *a128\n");
+
+    let (kind, _) = private_preflight_error(&document);
+    assert_eq!(kind, YamlPreflightErrorKind::AliasDepthExceeded);
+
+    let error = super::normalize_yaml_booleans(&document).unwrap_err();
+    assert_public_parse_error(
+        error,
+        "Parser Error when parsing `YAML alias dereference depth 129 exceeds limit 128 at L:129,C:8`",
+    );
+}
+
+#[test]
+fn yaml_preflight_accepts_the_exact_node_limit_and_rejects_one_over() -> Result<()> {
+    fn document(plain_scalars: usize) -> String {
+        let mut document = String::from("- &value 0\n");
+        for _ in 0..plain_scalars {
+            document.push_str("- 0\n");
+        }
+        document.push_str("- *value\n");
+        document
+    }
+
+    super::normalize_yaml_booleans(&document(99_996))?;
+    let over_node_limit = document(99_997);
+    let (kind, _) = private_preflight_error(&over_node_limit);
+    assert_eq!(kind, YamlPreflightErrorKind::MaterializedNodesExceeded);
+    let error = super::normalize_yaml_booleans(&over_node_limit).unwrap_err();
+    assert_public_parse_error(
+        error,
+        "Parser Error when parsing `YAML materialized node count 100001 exceeds limit 100000 at L:99998,C:2`",
+    );
+
+    let alias_free = format!("[{}]", vec!["0"; 100_001].join(","));
+    super::normalize_yaml_booleans(&alias_free)?;
+
+    let byte_document = |alias_count: usize| {
+        let mut document = format!("- &value {}\n", "x".repeat(16_384));
+        for _ in 0..alias_count {
+            document.push_str("- *value\n");
+        }
+        document
+    };
+    super::normalize_yaml_booleans(&byte_document(1_022))?;
+    let over_byte_limit = byte_document(1_023);
+    let (kind, _) = private_preflight_error(&over_byte_limit);
+    assert_eq!(kind, YamlPreflightErrorKind::MaterializedBytesExceeded);
+    let byte_error = super::normalize_yaml_booleans(&over_byte_limit).unwrap_err();
+    assert_public_parse_error(
+        byte_error,
+        "Parser Error when parsing `YAML materialized byte count 16793600 exceeds limit 16777216 at L:1023,C:2`",
+    );
+    Ok(())
+}
+
+#[test]
+fn serde_yaml_paths_apply_only_real_merge_keys() -> Result<()> {
+    let value = super::parse_yaml(
+        r#"base: &base {first: 1, shared: inherited}
+target:
+  !!merge <<: *base
+  shared: explicit
+  "__CFN_GUARD_YAML_MERGE_0__": literal
+merge_name: &merge_name <<
+alias_target:
+  *merge_name: *base
+single_quoted:
+  !!merge '<<': *base
+double_quoted:
+  !!merge "<<": *base
+hex_escaped:
+  !!merge "\x3c\x3c": *base
+unicode_escaped:
+  !!merge "\u003c\u003c": *base
+quoted: {"<<": literal}
+tagged: {!!str <<: literal}
+"#,
+    )?;
+
+    assert_eq!(value["target"]["first"], serde_yaml::Value::from(1));
+    assert_eq!(value["target"]["shared"], "explicit");
+    assert_eq!(value["target"]["__CFN_GUARD_YAML_MERGE_0__"], "literal");
+    assert_eq!(value["alias_target"]["first"], serde_yaml::Value::from(1));
+    assert_eq!(value["single_quoted"]["first"], serde_yaml::Value::from(1));
+    assert_eq!(value["double_quoted"]["first"], serde_yaml::Value::from(1));
+    assert_eq!(value["hex_escaped"]["first"], serde_yaml::Value::from(1));
+    assert_eq!(
+        value["unicode_escaped"]["first"],
+        serde_yaml::Value::from(1)
+    );
+    assert_eq!(value["quoted"]["<<"], "literal");
+    assert_eq!(value["tagged"]["<<"], "literal");
+    assert!(value["target"].get("<<").is_none());
+    Ok(())
+}
+
+#[test]
+fn serde_yaml_paths_accept_core_container_tags() -> Result<()> {
+    let value = super::parse_yaml(
+        "mapped: &mapped !!map {first: 1}\nfirst: &first !!map {second: 2}\nsecond: &second !!map {third: 3}\nsources: &sources !!seq [*first, *second]\ndirect: {<<: *mapped}\nsequence: {<<: *sources}\n",
+    )?;
+
+    assert_eq!(value["direct"]["first"], 1);
+    assert_eq!(value["sequence"]["second"], 2);
+    assert_eq!(value["sequence"]["third"], 3);
+    Ok(())
+}
+
+#[rstest::rstest]
+#[case(
+    "target: {<<: scalar}\n",
+    "must be a mapping or a sequence of mappings"
+)]
+#[case(
+    "base: &base {value: 1}\ntarget: {<<: [[*base]]}\n",
+    "must contain only mappings"
+)]
+#[case(
+    "defaults: &defaults !Custom {value: 1}\ntarget: {<<: *defaults}\n",
+    "must be a mapping or a sequence of mappings"
+)]
+#[case(
+    "plain: &plain {a: 1}\ntagged: &tagged !Custom {b: 2}\ntarget: {<<: [*plain, *tagged]}\n",
+    "must contain only mappings"
+)]
+#[case(
+    "defaults: &defaults !<tag:example.com,2026:custom> {value: 1}\ntarget: {<<: *defaults}\n",
+    "must be a mapping or a sequence of mappings"
+)]
+#[case(
+    "%TAG !e! tag:example.com,2026:\n---\ndefaults: &defaults !e!custom {value: 1}\ntarget: {<<: *defaults}\n",
+    "must be a mapping or a sequence of mappings"
+)]
+#[case(
+    "plain: &plain {a: 1}\ntagged: &tagged !<tag:example.com,2026:custom> {b: 2}\ntarget: {<<: [*plain, *tagged]}\n",
+    "must contain only mappings"
+)]
+#[case(
+    "%TAG !e! tag:example.com,2026:\n---\nplain: &plain {a: 1}\ntagged: &tagged !e!custom {b: 2}\ntarget: {<<: [*plain, *tagged]}\n",
+    "must contain only mappings"
+)]
+#[case(
+    "defaults: &defaults !!seq {value: 1}\ntarget: {<<: *defaults}\n",
+    "must be a mapping or a sequence of mappings"
+)]
+#[case(
+    "defaults: &defaults !!map [{value: 1}]\ntarget: {<<: *defaults}\n",
+    "must be a mapping or a sequence of mappings"
+)]
+fn serde_yaml_paths_reject_invalid_merge_operands(#[case] document: &str, #[case] expected: &str) {
+    let (kind, _) = private_preflight_error(document);
+    assert_eq!(kind, YamlPreflightErrorKind::InvalidMergeOperand);
+
+    let error = super::parse_yaml(document).unwrap_err();
+    assert!(matches!(error, Error::ParseError(_)));
+    assert!(
+        error.to_string().contains(expected),
+        "unexpected error: {}",
+        error
+    );
+}
+
+#[test]
+fn malformed_yaml_retains_serde_line_and_column_diagnostics() {
+    let error = super::parse_yaml("value: [1,\n").unwrap_err();
+    assert!(matches!(error, Error::YamlError(_)));
+    let message = error.to_string();
+    assert!(message.contains("line"), "unexpected error: {}", error);
+    assert!(message.contains("column"), "unexpected error: {}", error);
+    assert!(!message.ends_with("error parsing file"), "{}", error);
 }

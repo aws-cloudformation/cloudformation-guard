@@ -1,0 +1,15 @@
+let ordered_values = ordered.*
+
+rule aliases_and_merges {
+    let ordered_joined = join(%ordered_values, ",")
+
+    resource.enabled == true
+    resource.mode == "explicit"
+    single_quoted.enabled == true
+    double_quoted.enabled == true
+    hex_escaped.enabled == true
+    unicode_escaped.enabled == true
+    %ordered_joined == "b,a,c"
+    copy == true
+    yes == 1
+}
