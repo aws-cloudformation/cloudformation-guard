@@ -1,0 +1,3 @@
+rule PASS_RULE {
+    First == false
+}

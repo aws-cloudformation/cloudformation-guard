@@ -1,7 +1,12 @@
 pub mod test;
 pub mod validate;
 
-use std::{fmt::Display, rc::Rc, time::Instant};
+use std::{
+    fmt::Display,
+    io::{BufWriter, Write},
+    rc::Rc,
+    time::Instant,
+};
 
 use quick_xml::{
     events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event},
@@ -15,10 +20,12 @@ use crate::{
         FAILURE_STATUS_CODE,
     },
     rules::{
-        self,
         eval::eval_rules_file,
-        eval_context::{root_scope, simplified_json_from_root, Messages},
+        eval_context::{
+            root_scope, simplified_json_from_root, ClauseReport, Messages, ValueComparisons,
+        },
         exprs::RulesFile,
+        path_value::Location,
         Status,
     },
 };
@@ -62,26 +69,51 @@ impl<'report> From<&'report Vec<TestResult>> for JunitReport<'report> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum JunitSerializationMode {
+    Public,
+    Validation,
+}
+
 impl<'report> JunitReport<'report> {
     pub fn serialize(
         &self,
         writer: &'report mut crate::utils::writer::Writer,
     ) -> crate::rules::Result<()> {
-        let mut writer = quick_xml::Writer::new_with_indent(writer, b' ', 4);
-        let decl = BytesDecl::new("1.0", Some("UTF-8"), None);
+        self.serialize_with_mode(writer, JunitSerializationMode::Public)
+    }
 
-        writer.write_event(Event::Decl(decl))?;
-        let suites = EventType::TestSuites(TestSuites {
-            name: self.name,
-            tests: self.tests,
-            failures: self.failures,
-            errors: self.errors,
-            time: self.duration,
-            test_suites: &self.test_suites,
-        });
+    fn serialize_validation(
+        &self,
+        writer: &'report mut crate::utils::writer::Writer,
+    ) -> crate::rules::Result<()> {
+        self.serialize_with_mode(writer, JunitSerializationMode::Validation)
+    }
 
-        suites.serialize(&mut writer)?;
-        Ok(writer.write_indent()?)
+    fn serialize_with_mode(
+        &self,
+        writer: &'report mut crate::utils::writer::Writer,
+        mode: JunitSerializationMode,
+    ) -> crate::rules::Result<()> {
+        let mut buffered_writer = BufWriter::new(writer);
+        {
+            let mut xml_writer = quick_xml::Writer::new_with_indent(&mut buffered_writer, b' ', 4);
+            let decl = BytesDecl::new("1.0", Some("UTF-8"), None);
+
+            xml_writer.write_event(Event::Decl(decl))?;
+            let suites = EventType::TestSuites(TestSuites {
+                name: self.name,
+                tests: self.tests,
+                failures: self.failures,
+                errors: self.errors,
+                time: self.duration,
+                test_suites: &self.test_suites,
+            });
+
+            suites.serialize(&mut xml_writer, mode)?;
+            xml_writer.write_indent()?;
+        }
+        Ok(buffered_writer.flush()?)
     }
 }
 
@@ -99,6 +131,33 @@ impl<'reporter> JunitReporter<'reporter> {
             || code == FAILURE_STATUS_CODE && self.exit_code != ERROR_STATUS_CODE
         {
             self.exit_code = code;
+        }
+    }
+}
+
+fn messages_with_locations(report: &ClauseReport<'_>) -> Vec<LocatedMessage> {
+    match report {
+        ClauseReport::Rule(rule) => rule
+            .checks
+            .iter()
+            .flat_map(messages_with_locations)
+            .collect(),
+        ClauseReport::Disjunctions(disjunctions) => disjunctions
+            .checks
+            .iter()
+            .flat_map(messages_with_locations)
+            .collect(),
+        ClauseReport::Block(_) | ClauseReport::Clause(_) => {
+            let location = report.value_from().map(|value| value.self_path().1);
+            report
+                .get_message()
+                .into_iter()
+                .map(|message| LocatedMessage {
+                    name: None,
+                    message,
+                    location,
+                })
+                .collect()
         }
     }
 }
@@ -123,16 +182,18 @@ fn get_test_case<'rule>(
                         messages: vec![],
                     },
                     |mut test_case, failure| {
-                        failure.get_message().into_iter().for_each(|e| {
-                            if let rules::eval_context::ClauseReport::Rule(rule) = failure {
-                                let name = match rule.name.contains(".guard/") {
-                                    true => rule.name.split(".guard/").collect::<Vec<&str>>()[1],
-                                    false => rule.name,
-                                };
-                                test_case.name = Some(String::from(name));
-                            };
-                            test_case.messages.push(e);
-                        });
+                        let mut messages = messages_with_locations(failure);
+                        if let ClauseReport::Rule(rule) = failure {
+                            let name = rule
+                                .name
+                                .split_once(".guard/")
+                                .map_or(rule.name, |(_, name)| name)
+                                .to_string();
+                            for message in &mut messages {
+                                message.name = Some(name.clone());
+                            }
+                        }
+                        test_case.messages.extend(messages);
                         test_case
                     },
                 );
@@ -140,6 +201,7 @@ fn get_test_case<'rule>(
                 TestCase {
                     id: None,
                     name,
+                    file: Some(data.name.clone()),
                     time,
                     status: TestCaseStatus::Fail(status),
                 }
@@ -147,6 +209,7 @@ fn get_test_case<'rule>(
             _ => TestCase {
                 id: None,
                 name,
+                file: Some(data.name.clone()),
                 time,
                 status: match status {
                     Status::PASS => TestCaseStatus::Pass,
@@ -169,6 +232,7 @@ fn get_test_case<'rule>(
         Err(error) => TestCase {
             id: None,
             name,
+            file: Some(data.name.clone()),
             time,
             status: TestCaseStatus::Error {
                 error: error.to_string(),
@@ -183,6 +247,7 @@ fn get_test_case<'rule>(
 pub struct TestCase<'test> {
     pub id: Option<&'test str>,
     pub name: &'test str,
+    pub file: Option<String>,
     pub time: u128,
     pub(crate) status: TestCaseStatus,
 }
@@ -232,13 +297,28 @@ impl<'suite> TestSuite<'suite> {
 #[derive(Deserialize, Serialize, Debug, Clone)]
 pub(crate) struct FailingTestCase {
     pub(crate) name: Option<String>,
-    pub(crate) messages: Vec<Messages>,
+    pub(crate) messages: Vec<LocatedMessage>,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone)]
+pub(crate) struct LocatedMessage {
+    name: Option<String>,
+    message: Messages,
+    location: Option<Location>,
 }
 
 #[derive(Default, Debug)]
 struct Failure<'report> {
     name: Option<&'report String>,
+    file: Option<&'report str>,
+    location: Option<Location>,
     messages: Vec<&'report String>,
+}
+
+fn extend_location_attributes(tag: &mut BytesStart<'_>, location: Location) {
+    let line = location.line.saturating_add(1).to_string();
+    let column = location.col.saturating_add(1).to_string();
+    tag.extend_attributes([("line", line.as_str()), ("column", column.as_str())]);
 }
 
 #[derive(Default, Debug)]
@@ -279,11 +359,17 @@ impl<'report, 'se: 'report> EventType<'report, 'se> {
     ) -> crate::rules::Result<()> {
         Ok(writer.write_event(Event::End(BytesEnd::new(self.to_string())))?)
     }
-    fn extend_attributes(&self, tag: &mut BytesStart<'_>) {
+    fn extend_attributes(&self, tag: &mut BytesStart<'_>, mode: JunitSerializationMode) {
         match self {
             EventType::Failure(failure) => {
                 if let Some(name) = &failure.name {
                     tag.push_attribute(("message", name.as_str()));
+                }
+                if let Some(file) = failure.file {
+                    tag.extend_attributes([("type", "FAIL"), ("file", file)]);
+                    if let Some(location) = failure.location {
+                        extend_location_attributes(tag, location);
+                    }
                 }
             }
             // The reasons go in the element body rather than a `message` attribute, because there is
@@ -297,8 +383,17 @@ impl<'report, 'se: 'report> EventType<'report, 'se> {
                     ("name", test_case.name),
                     ("time", format!("{:.3}", test_case.time).as_str()),
                 ]);
+                if let Some(file) = &test_case.file {
+                    tag.push_attribute(("file", file.as_str()));
+                }
                 match &test_case.status {
-                    TestCaseStatus::Fail(..) => {}
+                    TestCaseStatus::Fail(failure) => {
+                        if let Some(location) =
+                            failure.messages.iter().find_map(|message| message.location)
+                        {
+                            extend_location_attributes(tag, location);
+                        }
+                    }
                     status => {
                         let status = match status {
                             TestCaseStatus::Skip { .. } => "skip",
@@ -311,8 +406,11 @@ impl<'report, 'se: 'report> EventType<'report, 'se> {
                 }
             }
             EventType::TestSuite(test_suite) => {
+                tag.push_attribute(("name", test_suite.name.as_str()));
+                if matches!(mode, JunitSerializationMode::Validation) {
+                    tag.push_attribute(("file", test_suite.name.as_str()));
+                }
                 tag.extend_attributes([
-                    ("name", test_suite.name.as_str()),
                     ("errors", test_suite.errors.to_string().as_str()),
                     ("failures", test_suite.failures.to_string().as_str()),
                     ("time", format!("{:.3}", test_suite.time).as_str()),
@@ -331,9 +429,13 @@ impl<'report, 'se: 'report> EventType<'report, 'se> {
         }
     }
 
-    fn serialize(&self, writer: &mut Writer<impl std::io::Write>) -> crate::rules::Result<()> {
+    fn serialize(
+        &self,
+        writer: &mut Writer<impl std::io::Write>,
+        mode: JunitSerializationMode,
+    ) -> crate::rules::Result<()> {
         let mut tag = self.start_tag();
-        self.extend_attributes(&mut tag);
+        self.extend_attributes(&mut tag, mode);
         match self {
             EventType::Failure(failure) => {
                 if !failure.messages.is_empty() {
@@ -348,37 +450,45 @@ impl<'report, 'se: 'report> EventType<'report, 'se> {
                 TestCaseStatus::Fail(failure) => {
                     self.serialize_start_event(writer, tag)?;
                     let name = failure.name.as_ref();
-                    let event = match failure.messages.is_empty() {
-                        false => {
-                            let messages = failure.messages.iter().fold(vec![], |mut acc, msg| {
-                                if let Some(custom_message) = &msg.custom_message {
-                                    acc.push(custom_message);
-                                }
-                                if let Some(error_message) = &msg.error_message {
-                                    acc.push(error_message);
-                                }
-                                acc
-                            });
-                            EventType::Failure(Failure { name, messages })
-                        }
-                        true => EventType::Failure(Failure {
+                    let file = test_case.file.as_deref();
+                    if failure.messages.is_empty() {
+                        EventType::Failure(Failure {
                             name,
+                            file,
+                            location: None,
                             messages: vec![],
-                        }),
-                    };
-                    event.serialize(writer)?;
+                        })
+                        .serialize(writer, mode)?;
+                    } else {
+                        for located_message in &failure.messages {
+                            let mut messages = vec![];
+                            if let Some(custom_message) = &located_message.message.custom_message {
+                                messages.push(custom_message);
+                            }
+                            if let Some(error_message) = &located_message.message.error_message {
+                                messages.push(error_message);
+                            }
+                            EventType::Failure(Failure {
+                                name: located_message.name.as_ref().or(name),
+                                file,
+                                location: located_message.location,
+                                messages,
+                            })
+                            .serialize(writer, mode)?;
+                        }
+                    }
                     self.serialize_end_event(writer)?;
                 }
                 TestCaseStatus::Error { ref error } => {
                     self.serialize_start_event(writer, tag)?;
-                    EventType::Error(error).serialize(writer)?;
+                    EventType::Error(error).serialize(writer, mode)?;
                     self.serialize_end_event(writer)?;
                 }
                 // An unexplained skip stays an empty element, so output only grows where there is
                 // something to say.
                 TestCaseStatus::Skip { reasons } if !reasons.is_empty() => {
                     self.serialize_start_event(writer, tag)?;
-                    EventType::Skipped(reasons).serialize(writer)?;
+                    EventType::Skipped(reasons).serialize(writer, mode)?;
                     self.serialize_end_event(writer)?;
                 }
                 _ => {
@@ -394,7 +504,7 @@ impl<'report, 'se: 'report> EventType<'report, 'se> {
                 self.serialize_start_event(writer, tag)?;
 
                 for test_case in &test_suite.test_cases {
-                    EventType::TestCase(test_case).serialize(writer)?;
+                    EventType::TestCase(test_case).serialize(writer, mode)?;
                 }
 
                 self.serialize_end_event(writer)?;
@@ -402,7 +512,7 @@ impl<'report, 'se: 'report> EventType<'report, 'se> {
             EventType::TestSuites(suites) => {
                 self.serialize_start_event(writer, tag)?;
                 for test_suite in suites.test_suites {
-                    EventType::TestSuite(test_suite).serialize(writer)?;
+                    EventType::TestSuite(test_suite).serialize(writer, mode)?;
                 }
 
                 self.serialize_end_event(writer)?;
@@ -453,5 +563,57 @@ impl<'report, 'se: 'report> Display for EventType<'report, 'se> {
         };
 
         f.write_str(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validation_suite_file_does_not_require_a_testcase() {
+        let suite = TestSuite {
+            name: "data & name.yaml".to_string(),
+            test_cases: vec![],
+            time: 0,
+            errors: 0,
+            failures: 0,
+        };
+        let mut writer = Writer::new(Vec::new());
+
+        EventType::TestSuite(&suite)
+            .serialize(&mut writer, JunitSerializationMode::Validation)
+            .expect("failed to serialize validation suite");
+
+        let output = String::from_utf8(writer.into_inner()).expect("JUnit output was not UTF-8");
+        assert_eq!(
+            "<testsuite name=\"data &amp; name.yaml\" file=\"data &amp; name.yaml\" errors=\"0\" failures=\"0\" time=\"0\"></testsuite>",
+            output
+        );
+    }
+
+    #[test]
+    fn zero_message_validate_failure_stays_an_empty_failure_element() {
+        let test_case = TestCase {
+            id: None,
+            name: "rules & name.guard",
+            file: Some("data & name.yaml".to_string()),
+            time: 0,
+            status: TestCaseStatus::Fail(FailingTestCase {
+                name: Some("RULE <&>".to_string()),
+                messages: vec![],
+            }),
+        };
+        let mut writer = Writer::new(Vec::new());
+
+        EventType::TestCase(&test_case)
+            .serialize(&mut writer, JunitSerializationMode::Validation)
+            .expect("failed to serialize test case");
+
+        let output = String::from_utf8(writer.into_inner()).expect("JUnit output was not UTF-8");
+        assert_eq!(
+            "<testcase name=\"rules &amp; name.guard\" time=\"0\" file=\"data &amp; name.yaml\"><failure message=\"RULE &lt;&amp;&gt;\" type=\"FAIL\" file=\"data &amp; name.yaml\"/></testcase>",
+            output
+        );
     }
 }

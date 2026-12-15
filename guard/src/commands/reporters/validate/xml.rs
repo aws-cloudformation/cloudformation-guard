@@ -74,7 +74,7 @@ impl<'reporter> StructuredReporter for JunitReporter<'reporter> {
             duration: now.elapsed().as_millis(),
         };
 
-        report.serialize(self.writer)?;
+        report.serialize_validation(self.writer)?;
 
         Ok(self.exit_code)
     }

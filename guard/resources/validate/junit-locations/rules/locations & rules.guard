@@ -1,0 +1,7 @@
+let absent = Items[ Kind == 'missing' ]
+
+rule XML_RULE {
+    %absent !empty
+    First == true <<custom <tag> & "quoted">>
+    Container.Missing exists <<missing <tag> & "quoted">>
+}

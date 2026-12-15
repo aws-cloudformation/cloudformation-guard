@@ -1,0 +1,3 @@
+rule UNARY_RULE {
+    Second is_bool
+}

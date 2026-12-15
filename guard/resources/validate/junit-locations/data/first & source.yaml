@@ -1,0 +1,6 @@
+First: false
+Second: text & symbols
+Container:
+  Present: value
+Items:
+  - Kind: present
