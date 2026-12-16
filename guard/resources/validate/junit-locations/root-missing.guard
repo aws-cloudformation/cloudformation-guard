@@ -1,0 +1,3 @@
+rule ROOT_MISSING_RULE {
+    RootMissing exists
+}

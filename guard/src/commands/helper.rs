@@ -30,9 +30,7 @@ pub fn validate_and_return_json(
     let path_value = match serde_json::from_str::<serde_json::Value>(data.content) {
         Ok(value) => PathAwareValue::try_from(value),
         Err(_) => {
-            let normalized = crate::rules::values::normalize_yaml_booleans(data.content)
-                .unwrap_or(std::borrow::Cow::Borrowed(data.content));
-            let value = serde_yaml::from_str::<serde_yaml::Value>(&normalized)?;
+            let value = crate::rules::values::parse_yaml(data.content)?;
             PathAwareValue::try_from(value)
         }
     }
@@ -215,6 +213,104 @@ mod tests {
         let report: serde_json::Value = serde_json::from_str(&output)?;
         assert_eq!(report["container"]["FileCheck"]["status"], "PASS");
         Ok(())
+    }
+
+    #[test]
+    fn library_validation_applies_yaml_merge_keys() -> Result<()> {
+        let output = validate_and_return_json(
+            ValidateInput {
+                content: "defaults: &defaults\n  enabled: true\n  mode: inherited\nresource:\n  mode: explicit\n  <<: *defaults\nsingle:\n  !!merge '<<': *defaults\ndouble:\n  !!merge \"<<\": *defaults\nhex_escaped:\n  !!merge \"\\x3c\\x3c\": *defaults\nunicode_escaped:\n  !!merge \"\\u003c\\u003c\": *defaults\n",
+                file_name: "data.yaml",
+            },
+            ValidateInput {
+                content: "rule check { resource.enabled == true resource.mode == 'explicit' single.enabled == true double.enabled == true hex_escaped.enabled == true unicode_escaped.enabled == true }\n",
+                file_name: "rules.guard",
+            },
+            true,
+        )?;
+
+        let report: serde_json::Value = serde_json::from_str(&output)?;
+        assert_eq!(report["container"]["FileCheck"]["status"], "PASS");
+        Ok(())
+    }
+
+    #[test]
+    fn library_validation_rejects_duplicate_anchors_before_policy_evaluation() {
+        for (content, expected) in [
+            (
+                "first: &resource {value: bad-first}\nsecond: &resource {value: bad-intended}\nunrelated: &other {value: approved}\nresult: *resource\n",
+                "Parser Error when parsing `duplicate YAML anchor '&resource' at L:1,C:8; first defined at L:0,C:7; Guard requires anchor names to be unique`",
+            ),
+            (
+                "first: &value one\nsecond: &value two\n",
+                "Parser Error when parsing `duplicate YAML anchor '&value' at L:1,C:8; first defined at L:0,C:7; Guard requires anchor names to be unique`",
+            ),
+        ] {
+            let error = validate_and_return_json(
+                ValidateInput {
+                    content,
+                    file_name: "data.yaml",
+                },
+                ValidateInput {
+                    content: "rule check { this exists }\n",
+                    file_name: "rules.guard",
+                },
+                false,
+            )
+            .unwrap_err();
+
+            assert!(matches!(error, Error::ParseError(_)));
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn library_validation_rejects_tagged_merge_operands() {
+        for content in [
+            "defaults: &defaults !Custom {enabled: true}\nresource: {<<: *defaults}\n",
+            "plain: &plain {enabled: true}\ntagged: &tagged !Custom {mode: invalid}\nresource: {<<: [*plain, *tagged]}\n",
+        ] {
+            let error = validate_and_return_json(
+                ValidateInput {
+                    content,
+                    file_name: "data.yaml",
+                },
+                ValidateInput {
+                    content: "rule check { this exists }\n",
+                    file_name: "rules.guard",
+                },
+                false,
+            )
+            .unwrap_err();
+            assert!(matches!(error, Error::ParseError(_)));
+            assert!(
+                error.to_string().contains("YAML merge"),
+                "unexpected error: {}",
+                error
+            );
+        }
+    }
+
+    #[test]
+    fn library_validation_propagates_yaml_preflight_errors() {
+        let error = validate_and_return_json(
+            ValidateInput {
+                content: "value: *missing\n",
+                file_name: "data.yaml",
+            },
+            ValidateInput {
+                content: "rule check { this exists }\n",
+                file_name: "rules.guard",
+            },
+            false,
+        )
+        .unwrap_err();
+
+        assert!(matches!(error, Error::ParseError(_)));
+        assert_eq!(
+            error.to_string(),
+            "Parser Error when parsing `YAML alias '*missing' at L:0,C:7 references an unknown or forward anchor`"
+        );
     }
 
     #[test]

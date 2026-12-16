@@ -1,0 +1,3 @@
+rule SKIP_RULE when Missing exists {
+    First == true
+}

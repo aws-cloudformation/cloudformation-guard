@@ -4,7 +4,7 @@ use crate::commands::reporters::test::{
     get_by_rules, get_status_result, unmatched_expectations, Diagnostics,
 };
 use crate::commands::reporters::{
-    FailingTestCase, TestCase as JunitTestCase, TestCaseStatus, TestSuite,
+    FailingTestCase, LocatedMessage, TestCase as JunitTestCase, TestCaseStatus, TestSuite,
 };
 
 use crate::commands::test::TestExpectations;
@@ -84,6 +84,7 @@ impl TestResult {
                 vec![JunitTestCase {
                     id: None,
                     name: rule_file,
+                    file: None,
                     time: *test_result_time,
                     status: TestCaseStatus::Error {
                         error: error.to_string(),
@@ -151,6 +152,7 @@ impl TestCase {
                 id: Some(&self.name),
                 status: TestCaseStatus::Pass,
                 name: &test_case.name,
+                file: None,
                 time: self.time,
             })
         }
@@ -160,27 +162,32 @@ impl TestCase {
                 id: Some(&self.name),
                 status: TestCaseStatus::Fail(FailingTestCase {
                     name: None,
-                    messages: vec![Messages {
-                        location: None,
-                        custom_message: None,
-                        error_message: Some(format!(
-                            "Expected = {}, Evaluated = [{}]",
-                            test_case.expected,
-                            test_case
-                                .evaluated
-                                .iter()
-                                .fold(String::new(), |mut acc, status| {
-                                    if !acc.is_empty() {
-                                        acc.push_str(&format!(", {status}",))
-                                    } else {
-                                        acc.push_str(&format!("{status}"))
+                    messages: vec![LocatedMessage {
+                        name: None,
+                        message: Messages {
+                            location: None,
+                            custom_message: None,
+                            error_message: Some(format!(
+                                "Expected = {}, Evaluated = [{}]",
+                                test_case.expected,
+                                test_case.evaluated.iter().fold(
+                                    String::new(),
+                                    |mut acc, status| {
+                                        if !acc.is_empty() {
+                                            acc.push_str(&format!(", {status}",))
+                                        } else {
+                                            acc.push_str(&format!("{status}"))
+                                        }
+                                        acc
                                     }
-                                    acc
-                                })
-                        )),
+                                )
+                            )),
+                        },
+                        location: None,
                     }],
                 }),
                 name: &test_case.name,
+                file: None,
                 time: self.time,
             })
         }

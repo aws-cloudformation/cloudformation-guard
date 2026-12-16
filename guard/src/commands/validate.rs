@@ -775,20 +775,29 @@ fn build_data_file(content: String, name: String) -> Result<DataFile> {
         )));
     }
 
-    let path_value = match crate::rules::values::read_from(&content) {
-        Ok(value) => PathAwareValue::try_from(value)?,
-        Err(e) => {
-            if matches!(e, Error::InternalError(InternalError::InvalidKeyType(..))) {
-                return Err(Error::ParseError(e.to_string()));
+    let marked_value = crate::rules::values::read_from_with_error_handlers(
+        &content,
+        |diagnostic| {
+            Error::ParseError(format!(
+                "Error encountered while parsing data file: {name}: {diagnostic}"
+            ))
+        },
+        |error| {
+            if matches!(
+                error,
+                Error::InternalError(InternalError::InvalidKeyType(..))
+            ) {
+                return Error::ParseError(error.to_string());
             }
 
             let str_len: usize = cmp::min(content.len(), 100);
-            return Err(Error::ParseError(format!(
+            Error::ParseError(format!(
                 "Error encountered while parsing data file: {name}, data beginning with \n{}\n ...",
                 &content[..str_len]
-            )));
-        }
-    };
+            ))
+        },
+    )?;
+    let path_value = PathAwareValue::try_from(marked_value)?;
 
     Ok(DataFile {
         name,

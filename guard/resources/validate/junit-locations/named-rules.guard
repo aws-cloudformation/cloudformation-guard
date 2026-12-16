@@ -1,0 +1,7 @@
+rule FIRST_RULE {
+    First == true
+}
+
+rule SECOND_RULE {
+    Second is_bool
+}

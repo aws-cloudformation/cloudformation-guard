@@ -40,4 +40,60 @@ mod tests {
             .expect(FAILURE_MESSAGE);
         println!("Response:\n{}", response);
     }
+
+    #[tokio::test]
+    async fn lambda_handler_applies_yaml_aliases_and_merge_keys() {
+        let request = CustomEvent {
+            data: "defaults: &defaults {enabled: true, mode: inherited}\nresource: {mode: explicit, <<: *defaults}\n".to_string(),
+            rules: vec![
+                "rule check { resource.enabled == true resource.mode == 'explicit' }\n"
+                    .to_string(),
+            ],
+            verbose: true,
+        };
+
+        let response = call_cfn_guard(create_lambda_event(request))
+            .await
+            .expect(FAILURE_MESSAGE);
+        assert_eq!(
+            response.message[0]["container"]["FileCheck"]["status"],
+            "PASS"
+        );
+    }
+
+    #[tokio::test]
+    async fn lambda_handler_rejects_duplicate_anchors() {
+        let request = CustomEvent {
+            data: "first: &value one\nsecond: &value two\nresult: *value\n".to_string(),
+            rules: vec!["rule check { this exists }\n".to_string()],
+            verbose: false,
+        };
+
+        let error = match call_cfn_guard(create_lambda_event(request)).await {
+            Err(error) => error,
+            Ok(_) => panic!("duplicate anchors must fail before validation"),
+        };
+        assert_eq!(
+            error.to_string(),
+            "Parser Error when parsing `duplicate YAML anchor '&value' at L:1,C:8; first defined at L:0,C:7; Guard requires anchor names to be unique`"
+        );
+    }
+
+    #[tokio::test]
+    async fn lambda_handler_propagates_yaml_preflight_errors() {
+        let request = CustomEvent {
+            data: "value: *missing\n".to_string(),
+            rules: vec!["rule check { this exists }\n".to_string()],
+            verbose: false,
+        };
+
+        let error = match call_cfn_guard(create_lambda_event(request)).await {
+            Err(error) => error,
+            Ok(_) => panic!("unknown aliases must fail before validation"),
+        };
+        assert_eq!(
+            error.to_string(),
+            "Parser Error when parsing `YAML alias '*missing' at L:0,C:7 references an unknown or forward anchor`"
+        );
+    }
 }

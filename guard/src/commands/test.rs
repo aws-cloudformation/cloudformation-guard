@@ -516,43 +516,41 @@ pub(crate) fn parse_test_specs(data: &str, path: &Path) -> Result<Vec<TestSpec>>
         Ok(specs) => return Ok(specs),
         Err(error) => error,
     };
-    let yaml_specs = serde_yaml::from_str::<Vec<TestSpec>>(data);
-    let normalized = match crate::rules::values::normalize_yaml_booleans(data) {
-        Ok(std::borrow::Cow::Owned(normalized)) => Some(normalized),
-        _ => None,
-    };
 
-    match (yaml_specs, normalized) {
-        (Ok(specs), None) => Ok(specs),
-        (Ok(specs), Some(normalized)) => {
-            let Ok(mut normalized_specs) = serde_yaml::from_str::<Vec<TestSpec>>(&normalized)
-            else {
-                return Ok(specs);
-            };
-            if normalized_specs.len() != specs.len() {
-                return Ok(specs);
-            }
-            for (normalized_spec, spec) in normalized_specs.iter_mut().zip(specs) {
-                normalized_spec.name = spec.name;
-                normalized_spec.expectations = spec.expectations;
-            }
-            Ok(normalized_specs)
-        }
-        (Err(_), Some(normalized)) => {
-            serde_yaml::from_str::<Vec<TestSpec>>(&normalized).map_err(|_| {
+    let (original, normalized) =
+        crate::rules::values::parse_yaml_with_original_scalars_with_error_handlers(
+            data,
+            Error::ParseError,
+            |_| {
                 Error::ParseError(format!(
                     "Unable to process data in file {}, Error {},",
                     path.display(),
                     json_error
                 ))
-            })
-        }
-        (Err(_), None) => Err(Error::ParseError(format!(
-            "Unable to process data in file {}, Error {},",
-            path.display(),
-            json_error
-        ))),
+            },
+        )?;
+    let mut normalized_specs =
+        serde_yaml::from_value::<Vec<TestSpec>>(normalized).map_err(|_| {
+            Error::ParseError(format!(
+                "Unable to process data in file {}, Error {},",
+                path.display(),
+                json_error
+            ))
+        })?;
+    let Some(original) = original else {
+        return Ok(normalized_specs);
+    };
+    let Ok(specs) = serde_yaml::from_value::<Vec<TestSpec>>(original) else {
+        return Ok(normalized_specs);
+    };
+    if normalized_specs.len() != specs.len() {
+        return Ok(specs);
     }
+    for (normalized_spec, spec) in normalized_specs.iter_mut().zip(specs) {
+        normalized_spec.name = spec.name;
+        normalized_spec.expectations = spec.expectations;
+    }
+    Ok(normalized_specs)
 }
 
 struct OrderedTestDirectory {
@@ -726,6 +724,104 @@ mod test_spec_parser_tests {
             assert_eq!(spec.expectations.rules["check"], "PASS");
         }
         Ok(())
+    }
+
+    #[test]
+    fn test_specs_apply_merge_keys_inside_inputs() -> Result<()> {
+        let data = r#"
+- name: merged
+  input:
+    defaults: &defaults
+      enabled: yes
+      mode: inherited
+    resource:
+      mode: explicit
+      <<: *defaults
+    single:
+      !!merge '<<': *defaults
+    double:
+      !!merge "<<": *defaults
+    hex_escaped:
+      !!merge "\x3c\x3c": *defaults
+    unicode_escaped:
+      !!merge "\u003c\u003c": *defaults
+  expectations:
+    rules:
+      check: PASS
+"#;
+
+        let specs = parse_test_specs(data, Path::new("merge-tests.yaml"))?;
+        let input = serde_json::to_value(&specs[0].input)?;
+        assert_eq!(input["resource"]["enabled"], serde_json::json!(true));
+        assert_eq!(input["resource"]["mode"], serde_json::json!("explicit"));
+        assert_eq!(input["single"]["enabled"], serde_json::json!(true));
+        assert_eq!(input["double"]["enabled"], serde_json::json!(true));
+        assert_eq!(input["hex_escaped"]["enabled"], serde_json::json!(true));
+        assert_eq!(input["unicode_escaped"]["enabled"], serde_json::json!(true));
+        Ok(())
+    }
+
+    #[test]
+    fn test_specs_reject_tagged_merge_operands() {
+        for input in [
+            "defaults: &defaults !Custom {enabled: true}\n    resource: {<<: *defaults}",
+            "plain: &plain {enabled: true}\n    tagged: &tagged !Custom {mode: invalid}\n    resource: {<<: [*plain, *tagged]}",
+        ] {
+            let data = format!(
+                "- name: invalid\n  input:\n    {input}\n  expectations: {{rules: {{check: PASS}}}}\n"
+            );
+            let error = parse_test_specs(&data, Path::new("invalid-merge-tests.yaml"))
+                .unwrap_err();
+            assert!(matches!(error, Error::ParseError(_)));
+            assert!(
+                error.to_string().contains("YAML merge"),
+                "unexpected error: {}",
+                error
+            );
+        }
+    }
+
+    #[test]
+    fn test_specs_propagate_yaml_preflight_errors() {
+        let error = parse_test_specs(
+            "- name: invalid\n  input: *missing\n  expectations: {rules: {check: PASS}}\n",
+            Path::new("invalid-tests.yaml"),
+        )
+        .unwrap_err();
+
+        assert!(matches!(error, Error::ParseError(_)));
+        assert_eq!(
+            error.to_string(),
+            "Parser Error when parsing `YAML alias '*missing' at L:1,C:9 references an unknown or forward anchor`"
+        );
+    }
+
+    #[test]
+    fn test_specs_reject_duplicate_anchors_with_preflight_diagnostic() {
+        let data = "- name: duplicate\n  input:\n    first: &value one\n    second: &value two\n  expectations: {rules: {check: PASS}}\n";
+        let error = parse_test_specs(data, Path::new("duplicate-tests.yaml")).unwrap_err();
+
+        assert!(matches!(error, Error::ParseError(_)));
+        assert_eq!(
+            error.to_string(),
+            "Parser Error when parsing `duplicate YAML anchor '&value' at L:3,C:12; first defined at L:2,C:11; Guard requires anchor names to be unique`"
+        );
+    }
+
+    #[test]
+    fn malformed_non_preflight_test_specs_keep_the_json_diagnostic() {
+        let error = parse_test_specs("- name: [\n", Path::new("malformed-tests.yaml"))
+            .expect_err("malformed test specifications must fail");
+
+        assert!(matches!(error, Error::ParseError(_)));
+        assert!(
+            error
+                .to_string()
+                .contains("Unable to process data in file malformed-tests.yaml, Error"),
+            "unexpected error: {}",
+            error
+        );
+        assert!(!error.to_string().contains("YAML alias"));
     }
 
     #[test]

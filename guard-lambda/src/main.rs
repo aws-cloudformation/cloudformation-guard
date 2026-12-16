@@ -40,7 +40,7 @@ pub async fn call_cfn_guard(event: LambdaEvent<CustomEvent>) -> Result<CustomOut
     tracing::info!("Rules are: [{:?}]", &e.rules);
     let mut results_vec = Vec::new();
     for rule in e.rules.iter() {
-        let result = match run_checks(
+        let result = run_checks(
             ValidateInput {
                 content: &e.data,
                 file_name: "lambda-payload",
@@ -50,10 +50,7 @@ pub async fn call_cfn_guard(event: LambdaEvent<CustomEvent>) -> Result<CustomOut
                 file_name: "lambda-rule",
             },
             e.verbose,
-        ) {
-            Ok(t) => t,
-            Err(e) => e.to_string(),
-        };
+        )?;
         let json_value: serde_json::Value = serde_json::from_str(&result)?;
         results_vec.push(json_value)
     }

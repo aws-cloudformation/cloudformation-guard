@@ -1,0 +1,11 @@
+defaults: &defaults
+  imported: value
+  nested:
+    child: nested
+  override: default
+before:
+  override: before
+  <<: *defaults
+after:
+  <<: *defaults
+  override: after

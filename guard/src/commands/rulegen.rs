@@ -52,9 +52,8 @@ impl Executable for Rulegen {
 }
 
 fn parse_template(template_contents: &str) -> Result<HashMap<String, Value>> {
-    let normalized = crate::rules::values::normalize_yaml_booleans(template_contents)
-        .unwrap_or(std::borrow::Cow::Borrowed(template_contents));
-    Ok(serde_yaml::from_str(&normalized)?)
+    let value = crate::rules::values::parse_yaml(template_contents)?;
+    Ok(serde_yaml::from_value(value)?)
 }
 
 pub fn parse_template_and_call_gen(

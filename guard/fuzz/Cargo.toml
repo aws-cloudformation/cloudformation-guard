@@ -14,6 +14,10 @@ clap = { version = "4.1.4", features = ["derive"] }
 [dependencies.cfn-guard]
 path = ".."
 
+[dependencies.guard-lang]
+package = "cloudformation-guard-lang"
+path = "../../guard-lang"
+
 # Prevent this from interfering with workspaces
 [workspace]
 members = ["."]
