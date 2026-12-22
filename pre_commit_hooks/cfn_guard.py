@@ -34,7 +34,8 @@ release_urls_dict = {
 }
 supported_oses = ["linux", "darwin", "windows"]
 current_os = platform.system().lower()
-install_dir = os.path.join(os.path.expanduser("~"), ".cfn-guard-pre-commit")
+# Keep one directory per version, so that a new hook rev installs its own version
+install_dir = os.path.join(os.path.expanduser("~"), ".cfn-guard-pre-commit", GUARD_BINARY_VERSION)
 
 
 class CfnGuardPreCommitError(Exception):
@@ -113,7 +114,7 @@ def install_cfn_guard():
         raise CfnGuardPreCommitError(f"{UNSUPPORTED_OS_MSG}: {current_os}", code=1)
 
 
-def run_cfn_guard(args: str) -> int:
+def run_cfn_guard(args: Sequence[str]) -> int:
     """Pass arguments to and run cfn-guard"""
 
     binary_name = get_binary_name()
@@ -121,10 +122,9 @@ def run_cfn_guard(args: str) -> int:
 
     if os.path.exists(binary_path):
         project_root: str = os.getcwd()
-        cmd = f"{binary_path} {args}"
 
         try:
-            result = subprocess.run(cmd, cwd=project_root, shell=True, check=True)
+            result = subprocess.run([binary_path, *args], cwd=project_root, check=True)
             return result.returncode
         except subprocess.CalledProcessError as e:
             return e.returncode
@@ -147,18 +147,23 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
 
+    if args.operation == "validate":
+        if not args.rules:
+            parser.error("--rules is required for --operation=validate")
+        rules_args = [f"--rules={rule}" for rule in args.rules]
+        commands = [["validate", *rules_args, f"--data={name}"] for name in args.filenames]
+    elif args.operation == "test":
+        if not args.dir:
+            parser.error("--dir is required for --operation=test")
+        # The tests do not depend on the filenames, so run them once if there are any
+        commands = [["test", f"--dir={args.dir}"]] if args.filenames else []
+    else:
+        raise CfnGuardPreCommitError(UNKNOWN_OPERATION_MSG)
+
     exit_code = 0
 
-    for filename in args.filenames:
-        if args.operation == "validate":
-            rules_args = " ".join([f"--rules={r}" for r in args.rules])
-            cmd = f"validate {rules_args} --data={filename}"
-        elif args.operation == "test":
-            cmd = f"test --dir={args.dir}"
-        else:
-            raise CfnGuardPreCommitError(UNKNOWN_OPERATION_MSG)
-
-        result = run_cfn_guard(cmd)
+    for command in commands:
+        result = run_cfn_guard(command)
         if result != 0:
             exit_code = result
 

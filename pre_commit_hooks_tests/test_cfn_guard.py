@@ -6,7 +6,12 @@ cfn-guard args and returns the expected error code
 from __future__ import annotations
 
 import os.path
+import subprocess
+from pathlib import Path
 
+import pytest
+
+from pre_commit_hooks import cfn_guard
 from pre_commit_hooks.cfn_guard import main
 
 
@@ -69,3 +74,47 @@ def test_failing_tests():
         ]
     )
     assert ret == 7
+
+
+@pytest.fixture(name="guard_commands")
+def fixture_guard_commands(monkeypatch, tmp_path):
+    """Record the arguments cfn-guard is called with instead of running it."""
+    commands = []
+
+    def run(command, **_kwargs):
+        commands.append(command[1:])
+        return subprocess.CompletedProcess(command, 0)
+
+    (tmp_path / cfn_guard.get_binary_name()).touch()
+    monkeypatch.setattr(cfn_guard, "install_dir", str(tmp_path))
+    monkeypatch.setattr(subprocess, "run", run)
+    return commands
+
+
+def test_binary_is_installed_per_version():
+    """Test that another version of the hook does not reuse the installed binary."""
+    assert Path(cfn_guard.install_dir).name == cfn_guard.GUARD_BINARY_VERSION
+
+
+def test_validate_paths_with_spaces(guard_commands):
+    """Test that a path with spaces is passed as a single argument."""
+    ret = main(["data/my template.yaml", "--operation=validate", "--rules=my rules"])
+    assert ret == 0
+    assert guard_commands == [["validate", "--rules=my rules", "--data=data/my template.yaml"]]
+
+
+def test_tests_run_once(guard_commands):
+    """Test that the tests are not repeated for every changed file."""
+    ret = main(["a.guard", "b.guard", "c.guard", "--operation=test", "--dir=resources"])
+    assert ret == 0
+    assert guard_commands == [["test", "--dir=resources"]]
+
+
+@pytest.mark.parametrize(("operation", "missing"), [("validate", "--rules"), ("test", "--dir")])
+def test_missing_argument(guard_commands, capsys, operation, missing):
+    """Test that the argument an operation needs is reported when it is missing."""
+    with pytest.raises(SystemExit) as error:
+        main(["a.yaml", f"--operation={operation}"])
+    assert error.value.code == 2
+    assert f"{missing} is required" in capsys.readouterr().err
+    assert guard_commands == []
