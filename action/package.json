@@ -31,7 +31,7 @@
     "format:check": "npx prettier --check .",
     "lint": "eslint . -c eslint.config.mjs",
     "lint:fix": "npm run lint -- --fix && npm run format:write",
-    "package": "npx ncc build src/index.ts -o dist --source-map --license licenses.txt",
+    "package": "npx ncc build src/index.ts -o dist --source-map --license licenses.txt && cp node_modules/cfn-guard/guard_bg.wasm dist/",
     "package:watch": "npm run package -- --watch",
     "test": "npx jest",
     "all": "npm run format:write && npm run lint && npm run test && npm run coverage && npm run package",
