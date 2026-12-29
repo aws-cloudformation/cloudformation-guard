@@ -33290,8 +33290,11 @@ async function handleValidate() {
         dataPath: path.length ? (0, utils_1.addRootPath)(dataPath) : dataPath,
         rulesPath: path.length ? (0, utils_1.addRootPath)(rulesPath) : rulesPath
     });
-    (0, debugLog_1.default)(`Validation result: ${JSON.stringify(result, null, 2)}`);
-    core.setOutput('result', JSON.stringify(result, null, 2));
+    const report = JSON.stringify(result, null, 2);
+    (0, debugLog_1.default)(`Validation result: ${report}`);
+    core.setOutput('report', report);
+    // Preserve the legacy output for existing workflows.
+    core.setOutput('result', report);
     return result;
 }
 

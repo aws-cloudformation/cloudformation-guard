@@ -18,9 +18,12 @@ export async function handleValidate(): Promise<SarifReport> {
     rulesPath: path.length ? addRootPath(rulesPath) : rulesPath
   });
 
-  debugLog(`Validation result: ${JSON.stringify(result, null, 2)}`);
+  const report = JSON.stringify(result, null, 2);
+  debugLog(`Validation result: ${report}`);
 
-  core.setOutput('result', JSON.stringify(result, null, 2));
+  core.setOutput('report', report);
+  // Preserve the legacy output for existing workflows.
+  core.setOutput('result', report);
 
   return result;
 }
